@@ -22,6 +22,7 @@ const ASSETS = [
   'js/settings.js',
   'js/novedades.js',
   'js/updates.js',
+  'js/moved.js',
   'js/core.js',
   'js/files.js',
   'js/images.js',

@@ -302,6 +302,9 @@ window.Caja.dictionary = {
   "Se descarga un ZIP. Descomprímelo en la misma carpeta, reemplaza los archivos y vuelve a abrir la aplicación.": "A ZIP is downloaded. Extract it to the same folder, replace the files and open the app again.",
   "Archilok se actualizó a la {0}": "Archilok was updated to {0}",
   "Entendido": "Got it",
+  "Archilok tiene dirección nueva: archilok.pages.dev": "Archilok has a new address: archilok.pages.dev",
+  "Aquí puedes seguir como siempre. Si te cambias, tendrás que poner otra vez tus ajustes y tu firma.": "You can keep using it here. If you switch, you will need to set up your settings and signature again.",
+  "Ir a la nueva": "Go to the new one",
   "Versión {0}": "Version {0}",
   "Este navegador no permite recordar los ajustes: durarán hasta que cierres la aplicación.": "This browser can't remember settings: they will last until you close the app.",
 

@@ -6,7 +6,7 @@ Herramientas para PDF, Word e imágenes que funcionan en tu propia computadora. 
 
 ## Descargar
 
-Desde la [página de Archilok](https://rodrimp14.github.io/Archilok/), donde también se puede usar en el navegador sin instalar nada, o en [Releases](https://github.com/RodriMP14/Archilok/releases/latest):
+Desde la [página de Archilok](https://archilok.pages.dev/), donde también se puede usar en el navegador sin instalar nada, o en [Releases](https://github.com/RodriMP14/Archilok/releases/latest):
 
 - **`Archilok-Instalador-<versión>.exe`** (recomendado): instala el programa en Windows de 64 bits, sin permisos de administrador.
 - **`Archilok.exe`**: el mismo programa sin instalar; ábrelo con doble clic.

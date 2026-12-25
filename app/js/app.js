@@ -125,6 +125,7 @@
 
   // --- Cambios que quedaron sin guardar -------------------------------------
   const editTool = tools.find(({ id }) => id === 'editar-pdf');
+  Caja.offerMove(document.getElementById('recuperar'));
   Caja.offerDrafts(document.getElementById('recuperar'), (draft, files) => {
     location.hash = editTool.id;
     return editTool.workspace.recover(draft.state, files);

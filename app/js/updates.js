@@ -11,7 +11,7 @@
 
   const { h, icon, styles, tx } = Caja;
   const PAGE = 'https://github.com/RodriMP14/Archilok/releases';
-  const WEBSITE = 'https://rodrimp14.github.io/Archilok/#descargar';
+  const WEBSITE = 'https://archilok.pages.dev/#descargar';
   const LIST = 'https://api.github.com/repos/RodriMP14/Archilok/releases';
   const SEEN_KEY = 'version'; // La última versión que se abrió en este equipo
   const NOTICE_KEY = 'aviso'; // { at, version }: cuándo se preguntó y la más reciente que había

@@ -1,4 +1,9 @@
 /*! Archilok © 2026 RodriMP14. Todos los derechos reservados. No se puede copiar ni reutilizar sin permiso: https://rodrimp14.github.io/Archilok/terminos.html */
+// La página se mudó: la dirección antigua de GitHub lleva a la misma página en la nueva.
+if (location.hostname === 'rodrimp14.github.io') {
+  location.replace('https://archilok.pages.dev' + location.pathname.replace(/^\/Archilok/i, '') + location.search + location.hash);
+}
+
 const raiz = document.documentElement;
 
 // El instalador solo sirve en Windows: en lo demás se destaca la versión del navegador.
