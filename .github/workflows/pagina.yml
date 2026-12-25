@@ -1,0 +1,54 @@
+# Publica la página (web/) y Archilok para usarlo en el navegador (app/) en GitHub Pages.
+# Espera a «Publicar versión», para que los enlaces de descarga ya existan.
+# Hace falta elegir una vez «GitHub Actions» en Settings > Pages > Source.
+name: Publicar página
+
+on:
+  workflow_run:
+    workflows: [Publicar versión]
+    types: [completed]
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: pagina
+
+jobs:
+  pagina:
+    if: github.event_name == 'workflow_dispatch' || github.event.workflow_run.conclusion == 'success'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.publicar.outputs.page_url }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Reunir los archivos
+        run: |
+          version=$(sed -n "s/^const VERSION = '\([0-9.]*\)'.*/\1/p" app/sw.js)
+          test -n "$version"
+          cp -r web sitio
+          cp -r app sitio/app
+          cp logo/archilok-portada.png sitio/portada.png
+          sed -i "s/{{VERSION}}/$version/g" sitio/*.html
+          # Cada publicación da otra dirección al diseño: así nadie ve la página nueva con el diseño viejo guardado.
+          sed -i -E "s#(estilo\.css|pagina\.js|opiniones\.js|capturas/[a-z-]+\.webp)\"#\1?v=${GITHUB_SHA::7}\"#g" sitio/*.html
+          # Al cambiar sw.js, quien ya usó la versión web recibe lo nuevo aunque no cambie el número.
+          echo "// $GITHUB_SHA" >> sitio/app/sw.js
+
+      - uses: actions/upload-pages-artifact@184611a949513b20f61dfa428290541c8711cfdf # v5.0.1
+        with:
+          path: sitio
+
+      - id: publicar
+        uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1

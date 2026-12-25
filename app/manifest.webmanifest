@@ -1,0 +1,12 @@
+{
+  "name": "Archilok",
+  "short_name": "Archilok",
+  "description": "Une, edita y convierte PDF, Word e imágenes sin que salgan de tu dispositivo.",
+  "lang": "es",
+  "start_url": "./index.html",
+  "scope": "./",
+  "display": "standalone",
+  "background_color": "#f1f5f4",
+  "theme_color": "#08705a",
+  "icons": [{ "src": "icon.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "any" }]
+}

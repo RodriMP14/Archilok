@@ -1,0 +1,835 @@
+/*! Archilok © 2026 RodriMP14. Todos los derechos reservados. No se puede copiar ni reutilizar sin permiso: https://rodrimp14.github.io/Archilok/terminos.html */
+/**
+ * Reconocimiento de texto en imágenes (OCR) con Tesseract, en español e inglés.
+ *
+ * Trabaja en un worker para no congelar la página. El worker se crea desde
+ * memoria porque en file:// el navegador no deja cargarlo de un archivo.
+ */
+(function (Caja) {
+  'use strict';
+
+  const { tx } = Caja;
+
+  const LANGUAGES = ['spa', 'eng'];
+  const MIN_CONFIDENCE = 60; // Por debajo, quizá la hoja esté de lado
+  const MIN_WORD_CONFIDENCE = 25; // Manchas y dibujos leídos como letras
+
+  /** Código del worker. Se convierte a texto: no puede usar nada de fuera. */
+  function workerMain() {
+    let tesseract;
+    let api;
+
+    async function load({ wasm, languages }) {
+      tesseract = await TesseractCore({
+        wasmBinary: wasm,
+        print() {},
+        printErr() {},
+        // Hasta el 30 % solo analiza la distribución de la página.
+        TesseractProgress: (percent) => postMessage({ progress: Math.max(0, (percent - 30) / 70) }),
+      });
+      for (const [name, data] of Object.entries(languages)) tesseract.FS.writeFile(`${name}.traineddata`, new Uint8Array(data));
+      api = new tesseract.TessBaseAPI();
+      if (api.Init(null, Object.keys(languages).join('+'), 1) === -1) throw new Error('Tesseract no pudo cargar los idiomas');
+      api.SetVariable('tessedit_pageseg_mode', '3'); // Distribución automática
+    }
+
+    function setImage(image) {
+      tesseract.FS.writeFile('/input', new Uint8Array(image));
+      if (api.SetImageFile(1, 0) === 1) throw new Error('Tesseract no pudo leer la imagen');
+    }
+
+    /** Inclinación de las líneas de texto, en radianes. */
+    function measureSkew(image) {
+      setImage(image);
+      api.FindLines();
+      return api.GetGradient();
+    }
+
+    function recognize(image, isBlock) {
+      api.SetVariable('tessedit_pageseg_mode', isBlock ? '6' : '3'); // 6: un solo bloque de renglones; 3: automática
+      setImage(image);
+      api.Recognize(null);
+      return { confidence: api.MeanTextConf(), blocks: JSON.parse(api.GetJSONText()).blocks || [] };
+    }
+    onmessage = async ({ data }) => {
+      try {
+        if (data.wasm) await load(data);
+        if (data.skewOf) postMessage({ result: measureSkew(data.skewOf) });
+        else postMessage({ result: data.image ? recognize(data.image, data.isBlock) : true });
+      } catch (error) {
+        postMessage({ error: String(error?.message || error) });
+      }
+    };
+  }
+
+  // --- Comunicación con el worker ------------------------------------------------
+
+  // Un motor por página a la vez. Más de tres gastan mucha memoria y apenas aceleran.
+  const MAX_ENGINES = Math.max(1, Math.min(3, Math.floor((navigator.hardwareConcurrency || 2) / 2), Math.floor((navigator.deviceMemory || 8) / 2)));
+  const IDLE_TIME = 20000;
+  const LONG_IDLE_TIME = 120000;
+  let engines = []; // { ready: promesa del worker, busy }
+  let waiting = [];
+  let idleTimer;
+
+  function decodeBase64(text) {
+    const binary = atob(text);
+    const bytes = new Uint8Array(binary.length);
+    for (let i = 0; i < bytes.length; i += 1) bytes[i] = binary.charCodeAt(i);
+    return bytes;
+  }
+
+  const gunzip = (bytes) => new Response(new Blob([bytes]).stream().pipeThrough(new DecompressionStream('gzip'))).arrayBuffer();
+
+  /** Envía un mensaje y espera la respuesta. Si `onProgress` falla (al cancelar), se detiene. */
+  function ask(worker, message, onProgress) {
+    let timer;
+    return new Promise((resolve, reject) => {
+      let progress = 0;
+      const fail = (error) => {
+        worker.terminate();
+        engines = engines.filter((engine) => engine.worker !== worker);
+        reject(error);
+      };
+      worker.onerror = (event) => fail(new Error(event.message || 'El reconocimiento de texto se detuvo'));
+      worker.onmessage = ({ data }) => {
+        if ('progress' in data) progress = data.progress;
+        else if (data.error) fail(new Error(data.error));
+        else resolve(data.result);
+      };
+      // A intervalos, y no al recibir mensajes, para poder cancelar en los cálculos largos.
+      if (onProgress) timer = setInterval(() => onProgress(progress).catch(fail), 200);
+      worker.postMessage(message);
+    }).finally(() => clearInterval(timer));
+  }
+
+  async function startEngine() {
+    for (const file of ['motor', ...LANGUAGES]) await Caja.loadScript(`vendor/ocr-${file}.js`);
+    const { core, wasm } = Caja.ocrEngine;
+    const url = URL.createObjectURL(new Blob([core, `\n(${workerMain})();`], { type: 'text/javascript' }));
+    const worker = new Worker(url);
+    const languages = {};
+    for (const name of LANGUAGES) languages[name] = await gunzip(decodeBase64(Caja.ocrLanguages[name]));
+    await ask(worker, { wasm: decodeBase64(wasm), languages });
+    URL.revokeObjectURL(url);
+    return worker;
+  }
+
+  /** Reserva un motor libre (o arranca otro) mientras dura `work`. */
+  async function withEngine(work) {
+    if (!window.Worker || !window.DecompressionStream) {
+      throw new Caja.UserError(tx('Este navegador no puede reconocer texto. Actualízalo o usa Chrome o Edge.'));
+    }
+    let engine = engines.find(({ busy }) => !busy);
+    while (!engine && engines.length >= MAX_ENGINES) {
+      await new Promise((resolve) => waiting.push(resolve));
+      engine = engines.find(({ busy }) => !busy);
+    }
+    if (!engine) {
+      engine = { ready: startEngine(), worker: null };
+      engines.push(engine);
+    }
+    engine.busy = true;
+    try {
+      try {
+        engine.worker = await engine.ready;
+      } catch (error) {
+        engines = engines.filter((other) => other !== engine);
+        console.error(error);
+        throw new Caja.UserError(tx('No se pudo iniciar el reconocimiento de texto en este navegador.'));
+      }
+      return await work(engine.worker);
+    } finally {
+      engine.busy = false;
+      waiting.shift()?.();
+      clearTimeout(idleTimer);
+      idleTimer = setTimeout(() => {
+        freeEngines(1);
+        idleTimer = setTimeout(() => freeEngines(0), LONG_IDLE_TIME);
+      }, IDLE_TIME);
+    }
+  }
+
+  /** Al terminar se queda uno listo un rato; los demás devuelven su memoria. */
+  function freeEngines(keep) {
+    if (engines.some(({ busy }) => busy)) return;
+    engines.splice(keep).forEach(({ worker }) => worker?.terminate());
+  }
+
+  // --- Preparación de la página ----------------------------------------------------
+
+  // Medidas en píxeles a 300 ppp.
+  const RADIUS = 40; // Entorno con el que se compara cada píxel
+  const MAX_THICKNESS = 9; // Más grueso no es una línea, es parte de una letra o un dibujo
+  const MIN_HORIZONTAL = 45;
+  const SURE_LENGTH = 80; // Más corta, solo es línea si no toca ninguna letra
+  const MIN_VERTICAL = 130;
+  const TILE = 32; // Cuadros para buscar fotos
+
+  function turned(canvas, degrees) {
+    const angle = degrees * Math.PI / 180;
+    const copy = document.createElement('canvas');
+    const sideways = Math.abs(degrees) % 180 === 90;
+    copy.width = sideways ? canvas.height : canvas.width;
+    copy.height = sideways ? canvas.width : canvas.height;
+    const context = copy.getContext('2d', { willReadFrequently: true });
+    context.fillStyle = '#fff';
+    context.fillRect(0, 0, copy.width, copy.height);
+    context.translate(copy.width / 2, copy.height / 2);
+    context.rotate(angle);
+    context.drawImage(canvas, -canvas.width / 2, -canvas.height / 2);
+    return copy;
+  }
+
+  /** Luz de cada píxel y luz media de su entorno. */
+  function readLight(canvas) {
+    const { width, height } = canvas;
+    const { data } = canvas.getContext('2d').getImageData(0, 0, width, height);
+    const light = new Uint8Array(width * height);
+    for (let i = 0; i < light.length; i += 1) light[i] = data[i * 4] * 0.3 + data[i * 4 + 1] * 0.59 + data[i * 4 + 2] * 0.11;
+
+    const sums = new Float64Array((width + 1) * (height + 1));
+    for (let y = 0; y < height; y += 1) {
+      let row = 0;
+      for (let x = 0; x < width; x += 1) {
+        row += light[y * width + x];
+        sums[(y + 1) * (width + 1) + x + 1] = sums[y * (width + 1) + x + 1] + row;
+      }
+    }
+    const around = new Uint8Array(width * height);
+    for (let y = 0; y < height; y += 1) {
+      const top = Math.max(0, y - RADIUS) * (width + 1);
+      const bottom = Math.min(height, y + RADIUS + 1) * (width + 1);
+      const rows = (bottom - top) / (width + 1);
+      for (let x = 0; x < width; x += 1) {
+        const left = Math.max(0, x - RADIUS);
+        const right = Math.min(width, x + RADIUS + 1);
+        around[y * width + x] = (sums[bottom + right] - sums[bottom + left] - sums[top + right] + sums[top + left]) / (rows * (right - left));
+      }
+    }
+    return { width, height, light, around };
+  }
+
+  /**
+   * Busca líneas rectas finas. `along` y `across` son los pasos entre píxeles a
+   * lo largo y a lo ancho, así que sirve para horizontales y verticales.
+   * Devuelve trazos { position, from, to } y apunta sus píxeles en `mask`.
+   */
+  function findStrokes(dark, { length, count, along, across, minimum }, mask) {
+    const strokes = [];
+    const isThin = (index, position) => {
+      let thickness = 1;
+      for (let p = position - 1, i = index - across; p >= 0 && dark[i]; p -= 1, i -= across) if ((thickness += 1) > MAX_THICKNESS) return false;
+      for (let p = position + 1, i = index + across; p < count && dark[i]; p += 1, i += across) if ((thickness += 1) > MAX_THICKNESS) return false;
+      return true;
+    };
+    for (let position = 0; position < count; position += 1) {
+      let from = -1;
+      let last = -10;
+      for (let i = 0; i <= length + 4; i += 1) {
+        if (i < length && dark[position * across + i * along]) {
+          if (from < 0) from = i;
+          last = i;
+        } else if (from >= 0 && i - last > 3) {
+          if (last - from >= minimum) {
+            const marked = [];
+            for (let k = from; k <= last; k += 1) {
+              const index = position * across + k * along;
+              // Donde una letra cruza la línea, la letra se queda.
+              if (!dark[index] || isThin(index, position)) marked.push(index);
+            }
+            if (marked.length >= (last - from) * (last - from < SURE_LENGTH ? 0.97 : 0.6)) {
+              strokes.push({ position, from, to: last });
+              for (const index of marked) if (dark[index]) mask[index] = 1;
+            }
+          }
+          from = -1;
+        }
+      }
+    }
+    return joinStrokes(strokes);
+  }
+
+  /** Junta las filas de píxeles, y los tramos seguidos, de una misma línea. */
+  function joinStrokes(strokes) {
+    let lines = [];
+    for (const { position, from, to } of strokes) {
+      const touches = (l) => position - l.last <= 6 && from <= l.to + 15 && to >= l.from - 15;
+      // Un tramo puede ser el que une otros dos que parecían sueltos.
+      const joined = lines.filter(touches);
+      lines = lines.filter((l) => !joined.includes(l));
+      lines.push({
+        first: Math.min(position, ...joined.map((l) => l.first)), last: position,
+        from: Math.min(from, ...joined.map((l) => l.from)), to: Math.max(to, ...joined.map((l) => l.to)),
+      });
+    }
+    return lines.map(({ first, last, from, to }) => ({ position: (first + last) / 2, from, to }));
+  }
+
+  /** Zonas grandes sin papel a la vista: fotos y dibujos. */
+  function findPictures({ width, height, light }) {
+    const histogram = new Uint32Array(256);
+    for (let i = 0; i < light.length; i += 7) histogram[light[i]] += 1;
+    let paper = 255;
+    for (let seen = 0; paper > 0 && seen < light.length / 7 * 0.2; paper -= 1) seen += histogram[paper];
+
+    const columns = Math.floor(width / TILE);
+    const rows = Math.floor(height / TILE);
+    const filled = new Uint8Array(columns * rows);
+    for (let row = 0; row < rows; row += 1) {
+      for (let column = 0; column < columns; column += 1) {
+        let count = 0;
+        for (let y = 0; y < TILE; y += 4) {
+          for (let x = 0; x < TILE; x += 4) if (light[(row * TILE + y) * width + column * TILE + x] < paper * 0.82) count += 1;
+        }
+        if (count > 64 * 0.6) filled[row * columns + column] = 1;
+      }
+    }
+
+    const pictures = [];
+    for (let start = 0; start < filled.length; start += 1) {
+      if (filled[start] !== 1) continue;
+      const box = { x0: columns, y0: rows, x1: 0, y1: 0 };
+      const pending = [start];
+      let tiles = 0;
+      filled[start] = 2;
+      while (pending.length) {
+        const tile = pending.pop();
+        const x = tile % columns;
+        const y = (tile - x) / columns;
+        tiles += 1;
+        Object.assign(box, { x0: Math.min(box.x0, x), y0: Math.min(box.y0, y), x1: Math.max(box.x1, x + 1), y1: Math.max(box.y1, y + 1) });
+        const near = [x > 0 && tile - 1, x < columns - 1 && tile + 1, y > 0 && tile - columns, y < rows - 1 && tile + columns];
+        for (const next of near) if (next !== false && filled[next] === 1) { filled[next] = 2; pending.push(next); }
+      }
+      const isBig = box.x1 - box.x0 >= 5 && box.y1 - box.y0 >= 5 && tiles > (box.x1 - box.x0) * (box.y1 - box.y0) * 0.4;
+      // El borde cae a medio cuadro: se deja un margen.
+      if (isBig) {
+        pictures.push({
+          x0: Math.max(0, (box.x0 - 0.7) * TILE), y0: Math.max(0, (box.y0 - 0.7) * TILE),
+          x1: Math.min(width, (box.x1 + 0.7) * TILE), y1: Math.min(height, (box.y1 + 0.7) * TILE),
+        });
+      }
+    }
+    return pictures;
+  }
+
+  /** Copia limpia para Tesseract: fondo parejo y sin líneas, que le estorban. */
+  function prepare(canvas) {
+    const page = readLight(canvas);
+    const { width, height, light, around } = page;
+    const darkerThan = (ratio) => light.map((value, i) => (value < around[i] * ratio ? 1 : 0));
+    const dark = darkerThan(0.78);
+    const mask = new Uint8Array(width * height);
+    const across = { length: width, count: height, along: 1, across: width };
+    const horizontal = findStrokes(dark, { ...across, minimum: MIN_HORIZONTAL }, mask);
+    // Las rayas muy tenues no estorban, pero pueden ser huecos por rellenar.
+    const faint = findStrokes(darkerThan(0.84), { ...across, minimum: SURE_LENGTH }, new Uint8Array(mask.length))
+      .filter(({ position, from, to }) => !horizontal.some((line) => Math.abs(line.position - position) < 12 && line.to - line.from > (to - from) * 0.8 && line.from < to && line.to > from));
+    const vertical = findStrokes(dark, { length: height, count: width, along: width, across: 1, minimum: MIN_VERTICAL }, mask);
+
+    const clean = document.createElement('canvas');
+    clean.width = width;
+    clean.height = height;
+    const context = clean.getContext('2d');
+    const image = context.createImageData(width, height);
+    const isLine = (x, y) => {
+      // Un píxel de más a cada lado: el borde de la línea es gris.
+      for (let dy = -2; dy <= 2; dy += 1) if (mask[(y + dy) * width + x] || mask[y * width + x + dy]) return true;
+      return false;
+    };
+    for (let y = 0; y < height; y += 1) {
+      for (let x = 0; x < width; x += 1) {
+        const i = y * width + x;
+        const value = !dark[i] || isLine(x, y) ? Math.min(255, light[i] / Math.max(90, around[i]) * 285) : light[i] / Math.max(90, around[i]) * 255;
+        const shown = isLine(x, y) && around[i] >= 90 ? 255 : value;
+        image.data[i * 4] = image.data[i * 4 + 1] = image.data[i * 4 + 2] = shown;
+        image.data[i * 4 + 3] = 255;
+      }
+    }
+    const ink = dark.map((value, i) => (mask[i] ? 0 : value));
+    // Letras blancas sobre una franja oscura: se invierten, porque así no se leen.
+    for (const { x0, y0, x1, y1, density } of findBlobs({ ink, width, height }).blobs.slice(1)) {
+      if (density < 0.5 || y1 - y0 < 30 || y1 - y0 > 130 || x1 - x0 < (y1 - y0) * 2.5) continue;
+      // Una franja tiene un borde lleno (el otro puede venir gastado); unas letras pegadas, no.
+      const filled = (y) => ink.subarray(y * width + x0, y * width + x1).reduce((sum, value) => sum + value, 0) / (x1 - x0);
+      const edge = (from) => Math.max(...[2, 4, 6, 8].map((inset) => filled(from < 0 ? y1 - 1 - inset : y0 + inset)));
+      if (Math.max(edge(1), edge(-1)) < 0.9 || Math.min(edge(1), edge(-1)) < 0.4) continue;
+      for (let y = y0; y < y1; y += 1) {
+        for (let x = x0; x < x1; x += 1) {
+          const i = y * width + x;
+          image.data[i * 4] = image.data[i * 4 + 1] = image.data[i * 4 + 2] = Math.max(0, Math.min(255, 330 - light[i] * 1.5));
+        }
+      }
+    }
+    context.putImageData(image, 0, 0);
+    return { clean, width, height, ink, horizontal, vertical, faint, pictures: findPictures(page) };
+  }
+
+  const SPECK = 8; // Píxeles a 300 ppp: más pequeño que un punto o una tilde
+
+  /** Fotocopia sucia: hay más motas que letras. Las borra de `clean` y suaviza los trazos rotos. */
+  function removeSpecks(clean, page) {
+    const { blobs, labels, columns } = findBlobs(page);
+    const isSpeck = blobs.map((blob) => Boolean(blob) && Math.max(blob.x1 - blob.x0, blob.y1 - blob.y0) <= SPECK);
+    const count = isSpeck.filter(Boolean).length;
+    if (count < 1500 || count < blobs.length * 0.5) return false;
+    const { width, height } = clean;
+    const context = clean.getContext('2d');
+    const image = context.getImageData(0, 0, width, height);
+    for (let y = 1; y < height - 1; y += 1) {
+      for (let x = 1; x < width - 1; x += 1) {
+        const id = labels[Math.min(y >> 1, (height >> 1) - 1) * columns + Math.min(x >> 1, columns - 1)];
+        if (!id || !isSpeck[id]) continue;
+        // Un píxel más alrededor: el borde de la mota es gris.
+        for (let dy = -1; dy <= 1; dy += 1) {
+          for (let dx = -1; dx <= 1; dx += 1) {
+            const i = (y + dy) * width + x + dx;
+            const near = labels[Math.min((y + dy) >> 1, (height >> 1) - 1) * columns + Math.min((x + dx) >> 1, columns - 1)];
+            if (near && !isSpeck[near]) continue;
+            image.data[i * 4] = image.data[i * 4 + 1] = image.data[i * 4 + 2] = 255;
+          }
+        }
+      }
+    }
+    context.putImageData(image, 0, 0);
+    const copy = document.createElement('canvas');
+    copy.width = width;
+    copy.height = height;
+    copy.getContext('2d').drawImage(clean, 0, 0);
+    context.filter = 'blur(1.5px)';
+    context.drawImage(copy, 0, 0);
+    context.filter = 'none';
+    copy.width = 0;
+    return true;
+  }
+
+  /** ¿Hoja vacía? Se mira en pequeño: es rápido y las motas desaparecen. */
+  function isBlank(canvas) {
+    const small = document.createElement('canvas');
+    small.width = Math.ceil(canvas.width / 4);
+    small.height = Math.ceil(canvas.height / 4);
+    small.getContext('2d').drawImage(canvas, 0, 0, small.width, small.height);
+    const { light, around } = readLight(small);
+    small.width = 0;
+    return light.reduce((sum, value, i) => sum + (value < around[i] * 0.85 ? 1 : 0), 0) < 15;
+  }
+
+  // --- Dibujos y negritas ----------------------------------------------------------
+
+  /** Manchas de tinta unidas. Se buscan a la mitad de tamaño; las medidas son de la hoja. */
+  function findBlobs({ ink, width, height }) {
+    const columns = width >> 1;
+    const rows = height >> 1;
+    const labels = new Int32Array(columns * rows); // 0: papel, -1: tinta sin visitar
+    for (let y = 0; y < rows; y += 1) {
+      for (let x = 0; x < columns; x += 1) {
+        const i = y * 2 * width + x * 2;
+        if (ink[i] || ink[i + 1] || ink[i + width] || ink[i + width + 1]) labels[y * columns + x] = -1;
+      }
+    }
+    const blobs = [null];
+    const pending = [];
+    for (let start = 0; start < labels.length; start += 1) {
+      if (labels[start] !== -1) continue;
+      const id = blobs.length;
+      const blob = { id, x0: columns, y0: rows, x1: 0, y1: 0, area: 0 };
+      labels[start] = id;
+      pending.push(start);
+      while (pending.length) {
+        const i = pending.pop();
+        const x = i % columns;
+        const y = (i - x) / columns;
+        blob.area += 1;
+        if (x < blob.x0) blob.x0 = x;
+        if (x >= blob.x1) blob.x1 = x + 1;
+        if (y < blob.y0) blob.y0 = y;
+        if (y >= blob.y1) blob.y1 = y + 1;
+        for (let ny = Math.max(0, y - 1); ny <= Math.min(rows - 1, y + 1); ny += 1) {
+          for (let nx = Math.max(0, x - 1); nx <= Math.min(columns - 1, x + 1); nx += 1) {
+            const next = ny * columns + nx;
+            if (labels[next] === -1) { labels[next] = id; pending.push(next); }
+          }
+        }
+      }
+      blob.density = blob.area / ((blob.x1 - blob.x0) * (blob.y1 - blob.y0));
+      for (const side of ['x0', 'y0', 'x1', 'y1']) blob[side] *= 2;
+      blobs.push(blob);
+    }
+    return { blobs, labels, columns };
+  }
+
+  const joinBoxes = (a, b) => ({ x0: Math.min(a.x0, b.x0), y0: Math.min(a.y0, b.y0), x1: Math.max(a.x1, b.x1), y1: Math.max(a.y1, b.y1) });
+  const areNear = (a, b, gap) => a.x0 - gap < b.x1 && b.x0 - gap < a.x1 && a.y0 - gap < b.y1 && b.y0 - gap < a.y1;
+  const contains = (a, b, gap) => b.x0 >= a.x0 - gap && b.x1 <= a.x1 + gap && b.y0 >= a.y0 - gap && b.y1 <= a.y1 + gap;
+  const medianOf = (values) => values.sort((a, b) => a - b)[values.length >> 1];
+
+  /**
+   * Logos, sellos y firmas: tinta demasiado grande para ser letras y que no se leyó
+   * como texto. Lo que cruzan o rodean se queda en el dibujo, porque leído saldría mal.
+   * Devuelve { drawings, lines, clear, taken }: cada dibujo lleva en `erase` el texto que
+   * sí se lee; `clear` añade lo que está dentro de un dibujo sin que nada lo cruce, y
+   * `taken` es la parte del texto (de 0 a 1) que se quedó en los dibujos.
+   */
+  function findDrawings(page, lines, column) {
+    const { width, height, vertical, horizontal } = page;
+    const { blobs, labels, columns } = findBlobs(page);
+    const words = lines.flatMap((line) => line.words);
+    const good = words.filter(({ text, confidence }) => confidence >= 75 && /[\p{L}\p{N}]{2}/u.test(text));
+    const letter = medianOf(good.map(({ bbox }) => bbox.y1 - bbox.y0)) || 36;
+    const tall = letter * 2.1;
+    const gap = letter * 0.8;
+
+    const isPageEdge = ({ x0, y0, x1, y1 }) => (x0 < 8 || y0 < 8 || x1 > width - 8 || y1 > height - 8) && (x1 - x0 < width * 0.03 || y1 - y0 < height * 0.03);
+    const isThin = ({ x0, y0, x1, y1 }) => Math.min(x1 - x0, y1 - y0) < 14 && Math.max(x1 - x0, y1 - y0) > letter * 2;
+    const loose = blobs.slice(1).filter((blob) => Math.max(blob.x1 - blob.x0, blob.y1 - blob.y0) >= 6 && !isPageEdge(blob) && !isThin(blob)
+      && !good.some(({ bbox }) => contains(bbox, blob, 4 + (bbox.y1 - bbox.y0) * 0.15)));
+    const isTable = ({ x0, y0, x1, y1, density }) => density < 0.15
+      && vertical.filter((v) => v.position > x0 - 9 && v.position < x1 + 9 && v.from < y1 && v.to > y0).length > 2
+      && horizontal.filter((h) => h.position > y0 - 9 && h.position < y1 + 9 && h.from < x1 && h.to > x0).length > 1;
+    /** Un recuadro alrededor de texto normal no es un dibujo. */
+    const isFrame = (blob) => {
+      if (blob.density > 0.2) return false;
+      let near = 0;
+      for (let y = blob.y0 >> 1; y < blob.y1 >> 1; y += 1) {
+        const isBorder = y * 2 < blob.y0 + 24 || y * 2 >= blob.y1 - 24;
+        for (let x = blob.x0 >> 1; x < blob.x1 >> 1; x += 1) {
+          if (labels[y * columns + x] === blob.id && (isBorder || x * 2 < blob.x0 + 24 || x * 2 >= blob.x1 - 24)) near += 1;
+        }
+      }
+      return near > blob.area * 0.75;
+    };
+    const big = loose.filter((blob) => blob.y1 - blob.y0 >= tall && blob.x1 - blob.x0 >= tall * 0.5 && !isTable(blob));
+    const frames = big.filter(isFrame);
+    const seeds = big.filter((blob) => !frames.includes(blob));
+    if (!seeds.length) return { drawings: [], lines, clear: lines, taken: 0 };
+    const stamps = frames.filter((frame) => (frame.x1 - frame.x0) * (frame.y1 - frame.y0) < width * height * 0.2 && seeds.some((seed) => areNear(frame, seed, 0)));
+    const drawn = new Set([...seeds, ...stamps].map(({ id }) => id));
+
+    // Trozos de línea: un sello y una firma lejanos pueden venir en la misma.
+    const parts = lines.flatMap((line) => {
+      const groups = [];
+      for (const word of [...line.words].sort((a, b) => a.bbox.x0 - b.bbox.x0)) {
+        const last = groups.at(-1);
+        if (last && word.bbox.x0 - last.box.x1 < letter * 1.6) { last.words.push(word); last.box = joinBoxes(last.box, word.bbox); } else groups.push({ words: [word], box: word.bbox });
+      }
+      return groups;
+    });
+    const isCrossed = ({ bbox }) => {
+      let count = 0;
+      for (let y = bbox.y0 >> 1; y < bbox.y1 >> 1; y += 1) for (let x = bbox.x0 >> 1; x < bbox.x1 >> 1; x += 1) if (drawn.has(labels[y * columns + x])) count += 1;
+      return count * 4 > (bbox.x1 - bbox.x0) * (bbox.y1 - bbox.y0) * 0.015;
+    };
+    for (const part of parts) part.isCrossed = part.words.some(isCrossed);
+    const isInside = ({ box }, area) => {
+      const across = Math.min(box.x1, area.x1) - Math.max(box.x0, area.x0);
+      const down = Math.min(box.y1, area.y1) - Math.max(box.y0, area.y0);
+      return down > (box.y1 - box.y0) * 0.5 && across > (box.x1 - box.x0) * 0.5;
+    };
+
+    /** Un nombre en letras grandes pegado a un emblema es parte del logo. */
+    const isLogotype = ({ words: own, box }, area) => own.some(({ bbox }) => bbox.y1 - bbox.y0 >= tall)
+      && Math.min(box.y1, area.y1) - Math.max(box.y0, area.y0) > (box.y1 - box.y0) * 0.5 && areNear(box, area, letter * 1.5);
+
+    let areas = [...seeds, ...stamps].map((blob) => joinBoxes(blob, blob));
+    let scraps = loose.filter(({ id }) => !drawn.has(id));
+    let rest = parts;
+    for (let changed = true; changed;) {
+      changed = false;
+      const merged = [];
+      for (let area of areas) {
+        for (let i = merged.length - 1; i >= 0; i -= 1) {
+          if (areNear(area, merged[i], gap)) { area = joinBoxes(area, merged[i]); merged.splice(i, 1); i = merged.length; changed = true; }
+        }
+        merged.push(area);
+      }
+      areas = merged;
+      const absorb = (items, boxOf, belongs) => items.filter((item) => {
+        const i = areas.findIndex((area) => belongs(item, area));
+        if (i < 0) return true;
+        areas[i] = joinBoxes(areas[i], boxOf(item));
+        changed = true;
+        return false;
+      });
+      scraps = absorb(scraps, (blob) => blob, (blob, area) => areNear(blob, area, gap));
+      // En un texto corrido, un sello encima no se lleva palabras: podría ser un importe o un nombre.
+      if (!column) rest = absorb(rest, ({ box }) => box, (part, area) => (part.isCrossed && areNear(part.box, area, 0)) || isInside(part, area) || isLogotype(part, area));
+    }
+
+    // Un dibujo que cruza la mayor parte del texto es una marca de fondo: el texto manda.
+    const lettersIn = (some) => some.reduce((sum, { words: own }) => sum + own.reduce((n, word) => n + (good.includes(word) ? word.text.length : 0), 0), 0);
+    const limit = lettersIn(parts) * 0.5;
+    areas = areas.filter((area) => {
+      const taken = parts.filter((part) => !rest.includes(part) && isInside(part, area));
+      if (lettersIn(taken) <= limit) return true;
+      rest.push(...taken);
+      return false;
+    });
+
+    // Las sombras de la fotocopia se juntan en un dibujo enorme que no dice nada.
+    if (column) areas = areas.filter((area) => (area.x1 - area.x0) * (area.y1 - area.y0) < width * height * 0.12);
+
+    const kept = new Set(rest.flatMap((part) => part.words));
+    const drawings = areas.map((area) => {
+      const box = { x0: Math.max(0, area.x0 - 6), y0: Math.max(0, area.y0 - 6), x1: Math.min(width, area.x1 + 6), y1: Math.min(height, area.y1 + 6) };
+      return { ...box, erase: [...kept].map(({ bbox }) => bbox).filter((bbox) => areNear(box, bbox, 0)) };
+    });
+    const remaining = lines.map((line) => {
+      const left = line.words.filter((word) => kept.has(word));
+      if (left.length === line.words.length || !left.length) return { ...line, words: left };
+      // Lo que se quitó pudo torcer la línea: su base se mide con lo que queda.
+      const base = medianOf(left.map(({ text, bbox }) => bbox.y1 - (/[gjpqyçQ,;]/.test(text) ? (bbox.y1 - bbox.y0) * 0.2 : 0)));
+      return { ...line, words: left, baseline: { x0: left[0].bbox.x0, y0: base, x1: left.at(-1).bbox.x1, y1: base } };
+    }).filter((line) => line.words.length);
+    const clear = parts.filter((part) => !part.isCrossed || rest.includes(part)).map((part) => ({ words: part.words }));
+    return { drawings, lines: remaining, clear, taken: 1 - lettersIn(rest) / Math.max(1, lettersIn(parts)) };
+  }
+
+  /**
+   * Hoja de texto corrido, como una escritura: renglones largos y del mismo ancho.
+   * Devuelve los lados de la columna { x0, x1 }, o null si es otra cosa.
+   */
+  function findProse(lines) {
+    const count = (words) => words.reduce((sum, { text }) => sum + text.length, 0);
+    const long = lines.map(({ words }) => words.filter(({ confidence }) => confidence >= 50)).filter((words) => words.length >= 4 && count(words) >= 25)
+      .map((words) => ({ x0: Math.min(...words.map(({ bbox }) => bbox.x0)), x1: Math.max(...words.map(({ bbox }) => bbox.x1)) }));
+    if (long.length < 10 || long.length < lines.filter(({ words }) => count(words) >= 10).length * 0.6) return null;
+    const at = (values, part) => values.sort((a, b) => a - b)[Math.floor(values.length * part)];
+    const [x0, x1] = [at(long.map((line) => line.x0), 0.3), at(long.map((line) => line.x1), 0.7)];
+    return long.filter((line) => line.x1 - line.x0 > (x1 - x0) * 0.8).length > long.length * 0.6 ? { x0, x1 } : null;
+  }
+
+  /** ¿Se saltó renglones? En un texto corrido, un hueco con tanta tinta como los renglones leídos. */
+  function skipsRows({ ink, width }, lines, { x0, x1 }) {
+    const rows = lines.map(({ words }) => words.filter(({ confidence }) => confidence >= 50)).filter((words) => words.length > 2)
+      .map((words) => ({ top: medianOf(words.map(({ bbox }) => bbox.y0)), bottom: medianOf(words.map(({ bbox }) => bbox.y1)) })).sort((a, b) => a.top - b.top);
+    const amount = (top, bottom) => {
+      let sum = 0;
+      for (let y = Math.round(top); y < bottom; y += 2) for (let x = Math.round(x0); x < x1; x += 2) sum += ink[y * width + x];
+      return sum;
+    };
+    const step = medianOf(rows.slice(1).map(({ top }, i) => top - rows[i].top));
+    const usual = medianOf(rows.map(({ top, bottom }) => amount(top, bottom)));
+    return rows.slice(1).some(({ top }, i) => {
+      const missing = Math.round((top - rows[i].top) / step) - 1;
+      return missing >= 2 && amount(rows[i].bottom + 4, top - 4) > usual * missing * 0.5;
+    });
+  }
+
+  /** Lo que se lee en los márgenes de un texto corrido son manchas, sellos y bordes de la copia. */
+  function trimMargins(lines, { x0, x1 }) {
+    const slack = (x1 - x0) * 0.05;
+    return lines.map((line) => {
+      const words = line.words.filter(({ text, bbox, confidence }) => {
+        const isOut = bbox.x1 < x0 - slack * 0.3 || bbox.x0 > x1 + slack * 0.3;
+        return !isOut || (confidence > 85 && /[\p{L}\p{N}]{3}/u.test(text) && bbox.x1 > x0 - slack * 2 && bbox.x0 < x1 + slack * 2);
+      });
+      return { ...line, words };
+    }).filter(({ words }) => words.some(({ text, confidence }) => /[\p{L}\p{N}]{2}/u.test(text) && confidence >= 40));
+  }
+
+  /** Marca las palabras en negrita: su trazo es más grueso que el normal de la hoja. */
+  function markBold({ ink, width }, lines) {
+    const measured = [];
+    const sizeOf = ({ text, bbox }) => {
+      const isTall = /[\p{Lu}\p{N}bdfhijkltáéíóúñü]/u.test(text);
+      return (bbox.y1 - bbox.y0) / ((isTall ? 0.72 : 0.53) + (/[gjpqyçQ,;]/.test(text) ? 0.2 : 0));
+    };
+    for (const { words } of lines) {
+      const size = medianOf(words.map(sizeOf));
+      for (const word of words) {
+        const { x0, y0, x1, y1 } = word.bbox;
+        // Grosor del trazo: el doble de su superficie entre su contorno.
+        let area = 0;
+        let outline = 0;
+        for (let y = Math.max(1, y0); y < y1; y += 1) {
+          for (let x = Math.max(1, x0); x < x1; x += 1) {
+            const i = y * width + x;
+            if (!ink[i]) continue;
+            area += 1;
+            outline += 4 - ink[i - 1] - ink[i + 1] - ink[i - width] - (ink[i + width] || 0);
+          }
+        }
+        if (outline && word.confidence > 60 && /[\p{L}\p{N}]{3}/u.test(word.text)) measured.push({ word, weight: 2 * area / outline / size });
+      }
+    }
+    if (measured.length < 6) return;
+    // El corte que mejor separa dos grosores; si no son bien distintos, no hay negritas.
+    measured.sort((a, b) => a.weight - b.weight);
+    const total = measured.reduce((sum, { weight }) => sum + weight, 0);
+    let best = { score: 0 };
+    let low = 0;
+    for (let i = 1; i < measured.length; i += 1) {
+      low += measured[i - 1].weight;
+      const light = low / i;
+      const heavy = (total - low) / (measured.length - i);
+      const score = i * (measured.length - i) * (heavy - light) ** 2;
+      if (score > best.score) best = { score, light, heavy, cut: (light + heavy) / 2 };
+    }
+    if (!(best.heavy > best.light * 1.3)) return;
+    for (const { word, weight } of measured) word.bold = weight > best.cut;
+    for (const { words } of lines) {
+      words.forEach((word, i) => {
+        if (word.bold !== undefined) return;
+        const before = words.slice(0, i).findLast(({ bold }) => bold !== undefined)?.bold;
+        const after = words.slice(i + 1).find(({ bold }) => bold !== undefined)?.bold;
+        word.bold = Boolean(before && (after ?? words.length < 3));
+      });
+    }
+  }
+
+  // --- Lectura de una página ------------------------------------------------------
+
+  const toPng = async (canvas) => (await Caja.encode(canvas, 'png')).arrayBuffer();
+  const linesOf = ({ blocks }) => blocks.flatMap((block) => (block.paragraphs || []).flatMap(({ lines }) => lines));
+  const lettersOf = (lines) => lines.reduce((sum, { words }) => sum + words.reduce((n, { text, confidence }) => n + (confidence > MIN_CONFIDENCE ? text.length : 0), 0), 0);
+  const isUpright = ({ bbox, words }) => bbox.x1 - bbox.x0 > bbox.y1 - bbox.y0 || words.map(({ text }) => text).join('').length < 4;
+
+  const middleOf = ({ bbox }) => (bbox.x0 + bbox.x1) / 2;
+
+  /** Ancho fijo de cada letra en un texto de máquina de escribir. Devuelve 0 si la letra es normal. */
+  function typewriterPitch(lines) {
+    const steps = lines.flatMap(({ words }) => words.filter(({ confidence }) => confidence > 60)
+      .flatMap(({ symbols = [] }) => symbols.slice(1).map((symbol, i) => middleOf(symbol) - middleOf(symbols[i]))));
+    if (steps.length < 150) return 0;
+    const pitch = medianOf([...steps]);
+    return steps.filter((step) => Math.abs(step / pitch - 1) < 0.15).length > steps.length * 0.7 ? pitch : 0;
+  }
+
+  /** En la máquina de escribir una «i» deja mucho hueco: los espacios se sacan del ancho fijo. */
+  function spaceTypewriter(words, pitch) {
+    const isText = (symbol) => /[\p{L}\p{N}]/u.test(symbol.text);
+    const result = [];
+    for (const word of [...words].sort((a, b) => a.bbox.x0 - b.bbox.x0)) {
+      if (!word.symbols?.length) { result.push(word); continue; }
+      const parts = [[]];
+      word.symbols.forEach((symbol, i) => {
+        const last = word.symbols[i - 1];
+        if (i && isText(symbol) && isText(last) && middleOf(symbol) - middleOf(last) > pitch * 1.65) parts.push([]);
+        parts.at(-1).push(symbol);
+      });
+      parts.forEach((symbols, i) => {
+        const part = parts.length === 1 ? word : {
+          ...word, symbols, text: symbols.map(({ text }) => text).join(''),
+          bbox: { ...word.bbox, x0: symbols[0].bbox.x0, x1: symbols.at(-1).bbox.x1 },
+        };
+        const before = result.at(-1);
+        const end = before?.symbols?.at(-1);
+        const isSame = !i && end && isText(end) && isText(symbols[0]) && middleOf(symbols[0]) - middleOf(end) < pitch * 1.35;
+        if (!isSame) { result.push(part); return; }
+        result[result.length - 1] = {
+          ...before, text: before.text + part.text, symbols: [...before.symbols, ...symbols], bbox: joinBoxes(before.bbox, part.bbox),
+          confidence: Math.min(before.confidence, part.confidence),
+        };
+      });
+    }
+    return result;
+  }
+
+  /** El relleno de guiones de las escrituras («- - - -») se lee como signos sueltos: se deja uno solo. */
+  function joinDashes(words) {
+    const isDash = ({ text }) => /^[-=—–_~.,:;|«»*"'wm]{1,3}$/.test(text);
+    const result = [];
+    for (let i = 0; i < words.length;) {
+      let end = i;
+      while (end < words.length && isDash(words[end])) end += 1;
+      const run = words.slice(i, end);
+      if (run.length >= 3 && run.some(({ text }) => /[-=—–]/.test(text))) {
+        result.push({ ...run[0], text: '- - -', confidence: 100, symbols: [], bbox: run.map(({ bbox }) => bbox).reduce(joinBoxes) });
+      } else result.push(...words.slice(i, Math.max(end, i + 1)));
+      i = Math.max(end, i + 1);
+    }
+    return result;
+  }
+
+  /** Separa palabras que Tesseract pega aunque haya un espacio entre ellas. */
+  function splitWord(word) {
+    const { symbols, bbox } = word;
+    if (!symbols || symbols.length < 5) return [word];
+    const limit = (bbox.y1 - bbox.y0) * 0.27;
+    const parts = [[]];
+    symbols.forEach((symbol, i) => {
+      const isLetter = (other) => /\p{L}/u.test(other?.text);
+      if (i && isLetter(symbol) && isLetter(symbols[i - 1]) && symbol.bbox.x0 - symbols[i - 1].bbox.x1 > limit) parts.push([]);
+      parts.at(-1).push(symbol);
+    });
+    // Muchos huecos: es un título con las letras separadas, no varias palabras.
+    if (parts.length < 2 || parts.length > symbols.length / 3) return [word];
+    return parts.map((part) => ({
+      ...word, symbols: part, text: part.map(({ text }) => text).join(''),
+      bbox: { ...bbox, x0: part[0].bbox.x0, x1: part.at(-1).bbox.x1 },
+    }));
+  }
+
+  /** Lee la hoja girada `turn` grados, después de enderezarla. */
+  async function readTurned(worker, canvas, turn, onProgress) {
+    let page = turn ? turned(canvas, turn) : canvas;
+    const skew = await ask(worker, { skewOf: await toPng(page) }, onProgress);
+    // Tesseract solo mide bien inclinaciones pequeñas.
+    if (Math.abs(skew) >= 0.002 && Math.abs(skew) < 0.3) {
+      const crooked = page;
+      page = turned(crooked, skew * 180 / Math.PI);
+      if (crooked !== canvas) crooked.width = 0;
+    }
+    const { clean, ...found } = prepare(page);
+    const isBlock = removeSpecks(clean, found); // Entre tanta mota, buscar columnas parte los renglones
+    const image = await toPng(clean);
+    clean.width = 0;
+    // El PNG se manda copiado: puede hacer falta otra vez.
+    let result = await ask(worker, { image, isBlock }, onProgress);
+    let lines = linesOf(result);
+    const column = !isBlock && findProse(lines);
+    if (column && skipsRows(found, lines, column)) {
+      const again = await ask(worker, { image, isBlock: true }, onProgress);
+      if (lettersOf(linesOf(again)) > lettersOf(lines)) { result = again; lines = linesOf(again); }
+    }
+    const upright = lines.filter(isUpright);
+    return {
+      ...found, canvas: page, confidence: result.confidence, lines: upright,
+      letters: lettersOf(upright), sideways: lettersOf(lines) - lettersOf(upright),
+    };
+  }
+
+  /**
+   * Reconoce el texto de un canvas. Devuelve { canvas, lines, horizontal,
+   * vertical, faint, pictures, drawings, confidence }, donde `canvas` es la hoja ya derecha y
+   * todas las medidas son píxeles suyos.
+   */
+  async function recognizeText(canvas, onProgress = async () => {}) {
+    if (isBlank(canvas)) return { canvas, lines: [], horizontal: [], vertical: [], faint: [], pictures: [], drawings: [], clear: [], taken: 0, confidence: 0 };
+    const best = await withEngine(async (worker) => {
+      let found = await readTurned(worker, canvas, 0, onProgress);
+      // Con bastantes letras claras la hoja está derecha, aunque lo escrito a mano baje la media.
+      const isClear = found.letters > 120 && found.letters > found.sideways * 3;
+      if (!isClear && (found.confidence < MIN_CONFIDENCE || found.sideways > found.letters)) {
+        for (const turn of [90, 270, 180]) {
+          const page = await readTurned(worker, canvas, turn, onProgress);
+          const isBetter = page.letters > found.letters;
+          const worse = isBetter ? found : page;
+          if (worse.canvas !== canvas) worse.canvas.width = 0;
+          if (isBetter) found = page;
+          if (found === page && page.confidence > 80 && page.letters > page.sideways) break;
+        }
+      }
+      return found;
+    });
+    // Perder una palabra o una cifra es peor que leerla mal: solo se quitan las que parecen manchas.
+    const isReal = ({ text, confidence }) => /^[\p{L}\p{N}]{4,}[.,:;]?$|\p{N}.*\p{N}|^\p{Sc}$/u.test(text)
+      || (text.trim() && confidence >= (text.length < 3 ? 45 : MIN_WORD_CONFIDENCE));
+    const pitch = typewriterPitch(best.lines);
+    best.lines = best.lines.map((line) => {
+      const words = line.words.filter(isReal);
+      return { ...line, words: pitch ? joinDashes(spaceTypewriter(words, pitch)) : words.flatMap(splitWord) };
+    }).filter(({ words }) => words.length);
+    best.pitch = pitch;
+    const column = findProse(best.lines);
+    best.isProse = Boolean(column);
+    if (column) best.lines = trimMargins(best.lines, column);
+    Object.assign(best, findDrawings(best, best.lines, column));
+    if (!column || !pitch) markBold(best, best.lines); // En la máquina de escribir, el grosor es la fuerza del golpe
+    delete best.ink;
+    return best;
+  }
+
+  Object.assign(Caja, { recognizeText, MAX_ENGINES });
+})(window.Caja);

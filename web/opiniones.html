@@ -1,0 +1,89 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Opiniones sobre Archilok</title>
+  <meta name="description" content="Cuenta qué te parece Archilok, qué falla o qué le falta, y lee lo que opinan los demás.">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; connect-src https://firestore.googleapis.com; form-action 'none'; frame-src 'none'; object-src 'none'; base-uri 'none'">
+  <link rel="canonical" href="https://rodrimp14.github.io/Archilok/opiniones.html">
+  <meta name="theme-color" content="#f1f5f4" media="(prefers-color-scheme: light)">
+  <meta name="theme-color" content="#0e1716" media="(prefers-color-scheme: dark)">
+  <link rel="icon" href="app/icon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="estilo.css">
+  <script src="pagina.js"></script>
+  <script src="opiniones.js" defer></script>
+</head>
+<body>
+  <a class="saltar" href="#contenido">Ir al contenido</a>
+  <header class="cabecera ancho">
+    <a class="marca" href="./">
+      <img src="app/icon.svg" alt="" width="36" height="36">
+      <span>Archi<b>lok</b></span>
+    </a>
+    <nav aria-label="Secciones">
+      <a href="./#herramientas">Herramientas</a>
+      <a href="ayuda.html">Ayuda</a>
+      <a href="opiniones.html" aria-current="page">Opiniones</a>
+      <a href="./#descargar">Descargar</a>
+    </nav>
+    <a class="boton abrir" href="app/index.html">Abrir Archilok</a>
+  </header>
+
+  <main id="contenido" class="ancho documento opiniones">
+    <div class="titulo">
+      <h1>Ayúdanos a mejorar Archilok</h1>
+      <p id="entrada" class="entrada">Disponible próximamente. Aquí podrás contar qué te gusta, qué falla o qué le falta, sin crear una cuenta.</p>
+    </div>
+
+    <form id="formulario" class="formulario" hidden>
+      <fieldset class="estrellas">
+        <legend>¿Qué te parece?</legend>
+        <div>
+          <label><input type="radio" name="estrellas" value="1" required><span aria-hidden="true">★</span><span class="oculto">1 estrella</span></label>
+          <label><input type="radio" name="estrellas" value="2"><span aria-hidden="true">★</span><span class="oculto">2 estrellas</span></label>
+          <label><input type="radio" name="estrellas" value="3"><span aria-hidden="true">★</span><span class="oculto">3 estrellas</span></label>
+          <label><input type="radio" name="estrellas" value="4"><span aria-hidden="true">★</span><span class="oculto">4 estrellas</span></label>
+          <label><input type="radio" name="estrellas" value="5"><span aria-hidden="true">★</span><span class="oculto">5 estrellas</span></label>
+        </div>
+      </fieldset>
+      <fieldset class="tipos">
+        <legend>¿Qué nos quieres contar?</legend>
+        <div>
+          <label><input type="radio" name="tipo" value="opinion" checked><span>Una opinión</span></label>
+          <label><input type="radio" name="tipo" value="idea"><span>Una idea</span></label>
+          <label><input type="radio" name="tipo" value="error"><span>Algo falla</span></label>
+        </div>
+      </fieldset>
+      <label class="campo">Tu mensaje
+        <textarea name="texto" rows="5" minlength="5" maxlength="1000" required aria-describedby="aviso-texto"></textarea>
+      </label>
+      <p id="aviso-texto" class="nota">Si algo falla, di con qué herramienta y qué mensaje sale. No escribas datos privados.</p>
+      <label class="campo">Tu nombre (opcional)
+        <input type="text" name="nombre" maxlength="40" autocomplete="nickname">
+      </label>
+      <!-- Trampa para programas que rellenan todo: las personas no la ven. -->
+      <label class="oculto" aria-hidden="true">No rellenes esto <input type="text" name="sitio" tabindex="-1" autocomplete="off"></label>
+      <button class="boton" type="submit">Enviar opinión</button>
+      <p class="nota">Tu mensaje y tu nombre se verán en esta página después de revisarlos. Lee la <a href="privacidad.html#opiniones">política de privacidad</a>.</p>
+      <p id="estado" class="estado" role="status"></p>
+    </form>
+
+    <section id="opiniones" class="lista" aria-labelledby="titulo-lista" hidden>
+      <h2 id="titulo-lista">Lo que opinan los demás</h2>
+      <p id="aviso-lista" class="bajada" role="status">Cargando opiniones…</p>
+      <ul id="lista"></ul>
+      <button id="recargar" class="boton web" type="button" hidden>Volver a intentar</button>
+    </section>
+  </main>
+
+  <footer class="ancho pie">
+    <p>Archilok {{VERSION}}<br>© 2026 RodriMP14. Todos los derechos reservados.</p>
+    <ul>
+      <li><a href="ayuda.html">Ayuda</a></li>
+      <li><a href="privacidad.html">Privacidad</a></li>
+      <li><a href="terminos.html">Términos de uso</a></li>
+    </ul>
+  </footer>
+</body>
+</html>

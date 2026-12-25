@@ -1,0 +1,240 @@
+/*! Archilok © 2026 RodriMP14. Todos los derechos reservados. No se puede copiar ni reutilizar sin permiso: https://rodrimp14.github.io/Archilok/terminos.html */
+/** Escribe documentos de Word. Un .docx es un ZIP con XML: basta con JSZip. */
+(function (Caja) {
+  'use strict';
+
+  const TWIPS = 20; // Por punto
+  const EMU = 12700; // Por punto
+  const MAX_PAGE_TWIPS = 31680; // Word no admite páginas de más de 22 pulgadas
+
+  const NAMESPACES = [
+    'xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"',
+    'xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"',
+    'xmlns:wp="http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing"',
+    'xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"',
+    'xmlns:pic="http://schemas.openxmlformats.org/drawingml/2006/picture"',
+  ].join(' ');
+  const HEADER = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n';
+
+  const twips = (points) => Math.round(points * TWIPS);
+
+  function escapeXml(text) {
+    return text
+      .replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\ufffe\uffff]/g, '')
+      .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+  }
+
+  // En las fuentes de símbolos cada signo ocupa el lugar de una letra: con el texto
+  // ya leído como Unicode, Word mostraría un cuadro vacío.
+  const SYMBOL_FONT = /symbol|wingdings|webdings|dingbats/i;
+  const PRIVATE_BULLETS = /[\uf0b7\uf0a7\uf0d8\uf0fc\uf076]/g;
+
+  let marksDoubts = true; // Resaltar lo que se leyó con dudas en un escaneo
+
+  function runXml({ text: original, font, size, color, stretch }) {
+    const text = original.replace(PRIVATE_BULLETS, '•');
+    const family = SYMBOL_FONT.test(font.family) ? 'Arial' : escapeXml(font.family);
+    const halfPoints = Math.max(2, Math.round(size * 2));
+    return '<w:r><w:rPr>'
+      + `<w:rFonts w:ascii="${family}" w:hAnsi="${family}" w:cs="${family}"/>`
+      + (font.bold ? '<w:b/>' : '')
+      + (font.italic ? '<w:i/>' : '')
+      + (color && color !== '#000000' ? `<w:color w:val="${color.slice(1)}"/>` : '')
+      + (font.needsReview && marksDoubts ? '<w:highlight w:val="yellow"/>' : '')
+      + (stretch ? `<w:w w:val="${stretch}"/>` : '')
+      + `<w:sz w:val="${halfPoints}"/><w:szCs w:val="${halfPoints}"/>`
+      + `</w:rPr><w:t xml:space="preserve">${escapeXml(text)}</w:t></w:r>`;
+  }
+
+  const ruler = document.createElement('canvas').getContext('2d');
+
+  /** Un renglón fijo en su sitio de la hoja, estirado o encogido para ocupar lo mismo que el original. */
+  function frameXml({ x, right, baseline, size, runs }) {
+    const lineHeight = size * 1.2;
+    const natural = runs.reduce((sum, { text, font }) => {
+      ruler.font = `${font.bold ? 'bold ' : ''}100px "${font.family}"`;
+      return sum + ruler.measureText(text).width / 100 * size;
+    }, 0);
+    const stretch = Math.max(50, Math.min(200, Math.round((right - x) / natural * 100)));
+    return '<w:p><w:pPr>'
+      + `<w:framePr w:w="${twips((right - x) * 1.03 + 3)}" w:h="${twips(lineHeight)}" w:hRule="exact" w:wrap="around" w:vAnchor="page" w:hAnchor="page" w:x="${Math.max(1, twips(x))}" w:y="${Math.max(1, twips(baseline - lineHeight * 0.8))}"/>`
+      + `<w:spacing w:before="0" w:after="0" w:line="${twips(lineHeight)}" w:lineRule="exact"/></w:pPr>`
+      + `${runs.map((run) => runXml({ ...run, stretch })).join('')}</w:p>`;
+  }
+
+  function paragraphXml(paragraph, spaceBefore, margin) {
+    const { align, runs, lineHeight } = paragraph;
+    const usesIndent = align === 'left' || align === 'both';
+    const left = usesIndent ? Math.max(0, twips(paragraph.indent - margin.left)) : 0;
+    const first = usesIndent ? twips(paragraph.firstIndent) : 0;
+    return '<w:p><w:pPr>'
+      + `<w:spacing w:before="${twips(spaceBefore)}" w:after="0" w:line="${twips(lineHeight)}" w:lineRule="atLeast"/>`
+      + `<w:ind w:left="${left}" w:firstLine="${Math.max(0, first)}"/>`
+      + `<w:jc w:val="${align}"/>`
+      + `</w:pPr>${runs.map(runXml).join('')}</w:p>`;
+  }
+
+  function tableXml({ rows, columns, bordered }, margin) {
+    // Cada columna llega hasta el inicio de la siguiente.
+    const widths = columns.map((column, i) => twips((columns[i + 1]?.x ?? column.right + 8) - column.x));
+    const sides = ['top', 'left', 'bottom', 'right', 'insideH', 'insideV'];
+    const border = sides.map((side) => `<w:${side} w:val="${bordered ? 'single' : 'nil'}" w:sz="4" w:space="0" w:color="999999"/>`).join('');
+
+    const cellXml = (cell, i) => {
+      const content = cell.flatMap((segment, n) => (n ? [{ ...segment.runs[0], text: ' ' }, ...segment.runs] : segment.runs));
+      return `<w:tc><w:tcPr><w:tcW w:w="${widths[i]}" w:type="dxa"/></w:tcPr>`
+        + `<w:p><w:pPr><w:spacing w:before="20" w:after="20"/></w:pPr>${content.map(runXml).join('')}</w:p></w:tc>`;
+    };
+    return '<w:tbl><w:tblPr>'
+      + `<w:tblW w:w="${widths.reduce((sum, width) => sum + width, 0)}" w:type="dxa"/>`
+      + `<w:tblInd w:w="${Math.max(0, twips(columns[0].x - margin.left))}" w:type="dxa"/>`
+      + `<w:tblBorders>${border}</w:tblBorders><w:tblLayout w:type="fixed"/>`
+      + '<w:tblCellMar><w:left w:w="40" w:type="dxa"/><w:right w:w="40" w:type="dxa"/></w:tblCellMar>'
+      + `</w:tblPr><w:tblGrid>${widths.map((width) => `<w:gridCol w:w="${width}"/>`).join('')}</w:tblGrid>`
+      + rows.map((row) => `<w:tr>${row.map(cellXml).join('')}</w:tr>`).join('')
+      // Word exige un párrafo entre tablas; se deja casi sin altura.
+      + '</w:tbl><w:p><w:pPr><w:spacing w:before="0" w:after="0" w:line="20" w:lineRule="exact"/></w:pPr></w:p>';
+  }
+
+  const pictureXml = (id, size) => '<a:graphic><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/picture"><pic:pic>'
+    + `<pic:nvPicPr><pic:cNvPr id="${id}" name="imagen${id}.jpg"/><pic:cNvPicPr/></pic:nvPicPr>`
+    + `<pic:blipFill><a:blip r:embed="img${id}"/><a:stretch><a:fillRect/></a:stretch></pic:blipFill>`
+    + `<pic:spPr><a:xfrm><a:off x="0" y="0"/><a:ext ${size}/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></pic:spPr>`
+    + '</pic:pic></a:graphicData></a:graphic>';
+
+  /** Imágenes sueltas detrás del texto. Cuelgan de un párrafo mínimo al inicio de la página. */
+  function floatingXml(images, addImage, margin) {
+    if (!images.length) return '';
+    const drawings = images.map((image) => {
+      const id = addImage(image.blob);
+      const emu = (points) => Math.round(points * EMU);
+      const size = `cx="${emu(image.right - image.x)}" cy="${emu(image.bottom - image.top)}"`;
+      return '<w:r><w:drawing>'
+        + `<wp:anchor distT="0" distB="0" distL="0" distR="0" simplePos="0" relativeHeight="${id}" behindDoc="1" locked="0" layoutInCell="1" allowOverlap="1"><wp:simplePos x="0" y="0"/>`
+        + `<wp:positionH relativeFrom="column"><wp:posOffset>${emu(image.x - margin.left)}</wp:posOffset></wp:positionH>`
+        + `<wp:positionV relativeFrom="paragraph"><wp:posOffset>${emu(image.top - margin.top)}</wp:posOffset></wp:positionV>`
+        + `<wp:extent ${size}/><wp:effectExtent l="0" t="0" r="0" b="0"/><wp:wrapNone/><wp:docPr id="${id}" name="Imagen ${id}"/><wp:cNvGraphicFramePr/>`
+        + `${pictureXml(id, size)}</wp:anchor></w:drawing></w:r>`;
+    });
+    return `<w:p><w:pPr><w:spacing w:before="0" w:after="0" w:line="20" w:lineRule="exact"/></w:pPr>${drawings.join('')}</w:p>`;
+  }
+
+  function imageXml(image, id, margin, page) {
+    const available = page.width - margin.left - margin.right;
+    const availableHeight = page.height - margin.top - margin.bottom - 4;
+    const width = image.right - image.x;
+    const height = image.bottom - image.top;
+    const scale = Math.min(1, available / width, availableHeight / height);
+    const size = `cx="${Math.round(width * scale * EMU)}" cy="${Math.round(height * scale * EMU)}"`;
+    const left = Math.min(Math.max(0, image.x - margin.left), available - width * scale);
+    return `<w:p><w:pPr><w:spacing w:before="0" w:after="0" w:line="240" w:lineRule="auto"/><w:ind w:left="${Math.max(0, twips(left))}"/></w:pPr><w:r><w:drawing>`
+      + `<wp:inline distT="0" distB="0" distL="0" distR="0"><wp:extent ${size}/><wp:docPr id="${id}" name="Imagen ${id}"/>`
+      + `${pictureXml(id, size)}</wp:inline></w:drawing></w:r></w:p>`;
+  }
+
+  /** Márgenes según el contenido, para que cada página de Word calce con la del PDF. */
+  function pageMargins({ width, height, elements }) {
+    const boxes = elements.map((element) => {
+      if (element.type === 'table') return { x: element.columns[0].x, right: element.columns.at(-1).right, top: element.top };
+      if (element.type === 'image') return element;
+      return { x: element.indent, right: Math.max(...element.lines.map((line) => line.right)), top: element.top };
+    });
+    const clamp = (value, max) => Math.max(0, Math.min(value, max));
+    return {
+      left: clamp(Math.min(...boxes.map((box) => box.x)), width * 0.3),
+      // Un poco de holgura: las fuentes de Word pueden ser algo más anchas.
+      right: clamp(width - Math.max(...boxes.map((box) => box.right)) - 4, width * 0.3),
+      top: clamp(Math.min(...boxes.map((box) => box.top)), height * 0.3),
+      bottom: Math.min(18, height * 0.03),
+    };
+  }
+
+  function sectionXml(page, margin) {
+    const width = Math.min(MAX_PAGE_TWIPS, twips(page.width));
+    const height = Math.min(MAX_PAGE_TWIPS, twips(page.height));
+    return '<w:sectPr><w:type w:val="nextPage"/>'
+      + `<w:pgSz w:w="${width}" w:h="${height}"${width > height ? ' w:orient="landscape"' : ''}/>`
+      + `<w:pgMar w:top="${twips(margin.top)}" w:right="${twips(margin.right)}" w:bottom="${twips(margin.bottom)}" w:left="${twips(margin.left)}" w:header="0" w:footer="0" w:gutter="0"/>`
+      + '</w:sectPr>';
+  }
+
+  /** Las tablas e imágenes no admiten espacio previo: se reserva con un párrafo vacío. */
+  const spacerXml = (points) => (points < 2 ? ''
+    : `<w:p><w:pPr><w:spacing w:before="0" w:after="0" w:line="${twips(points)}" w:lineRule="exact"/></w:pPr></w:p>`);
+
+  const DESCENT = 0.25; // Lo que baja una línea de su base, en fracción del tamaño
+  const sizeOf = (runs) => Math.max(0, ...runs.map((run) => run.size));
+
+  /** Lo que ocupará un elemento en Word, sin el espacio previo. */
+  function heightInWord(element) {
+    if (element.type === 'paragraph') return element.lines.length * Math.max(element.lineHeight, sizeOf(element.runs) * 1.2);
+    if (element.type === 'image') return element.bottom - element.top;
+    // Cada fila: su línea más alta y 1 punto por encima y por debajo.
+    return element.rows.reduce((sum, row) => sum + 2 + 1.25 * Math.max(0, ...row.flat().map((segment) => segment.size)), 0);
+  }
+
+  const END_XML = '<w:p><w:pPr><w:spacing w:before="0" w:after="0" w:line="20" w:lineRule="exact"/></w:pPr></w:p>';
+
+  function pageXml(page, addImage, isLast) {
+    if (page.isFramed) {
+      const margin = { left: 0, right: 0, top: 0, bottom: 0 };
+      const frames = page.elements.filter(({ type }) => type === 'frame').map(frameXml).join('');
+      return endPage(floatingXml(page.elements.filter(({ type }) => type === 'image'), addImage, margin) + frames, sectionXml(page, margin), isLast);
+    }
+    const floating = page.elements.filter((element) => element.floating);
+    const elements = page.elements.filter((element) => !element.floating);
+    const margin = pageMargins({ ...page, elements });
+    const maxSpace = floating.length ? page.height : 60; // El texto debe calzar con lo que va suelto
+    let cursor = margin.top + (floating.length ? 1 : 0); // Altura a la que Word va colocando lo siguiente
+    let previousTop = 0;
+    const body = floatingXml(floating, addImage, margin) + elements.map((element) => {
+      if (element.top < previousTop) cursor = element.top; // Empieza otra columna
+      previousTop = element.top;
+      const height = heightInWord(element);
+      const wanted = element.type === 'paragraph' ? element.bottom + sizeOf(element.runs) * DESCENT - height : element.top;
+      // Lo último de la hoja (un pie, un número) no debe pasar a una página nueva.
+      const room = page.height - margin.bottom - 18 - height - cursor;
+      const space = Math.max(0, Math.min(maxSpace, wanted - cursor, room));
+      cursor += space + height;
+      if (element.type === 'table') return spacerXml(space) + tableXml(element, margin);
+      if (element.type === 'image') return spacerXml(space) + imageXml(element, addImage(element.blob), margin, page);
+      return paragraphXml(element, space, margin);
+    }).join('');
+    return endPage(body, sectionXml(page, margin), isLast, true);
+  }
+
+  /** El salto de sección vive en un párrafo mínimo al final de cada página. */
+  function endPage(body, section, isLast, isFlow) {
+    if (isLast) return body + (isFlow ? '' : END_XML) + section;
+    return `${body}<w:p><w:pPr><w:spacing w:before="0" w:after="0" w:line="20" w:lineRule="exact"/>${section}</w:pPr></w:p>`;
+  }
+
+  /** `pages`: resultado de analyzePage por cada página. */
+  async function createDocx(pages, { markDoubts = true } = {}) {
+    marksDoubts = markDoubts;
+    const zip = new JSZip();
+    const images = [];
+    const addImage = (blob) => images.push(blob);
+    const body = pages.map((page, i) => pageXml(page, addImage, i === pages.length - 1)).join('');
+
+    zip.file('[Content_Types].xml', `${HEADER}<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">`
+      + '<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>'
+      + '<Default Extension="xml" ContentType="application/xml"/><Default Extension="jpg" ContentType="image/jpeg"/>'
+      + '<Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/>'
+      + '</Types>');
+    zip.file('_rels/.rels', `${HEADER}<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">`
+      + '<Relationship Id="doc" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/></Relationships>');
+    zip.file('word/document.xml', `${HEADER}<w:document ${NAMESPACES}><w:body>${body}</w:body></w:document>`);
+    zip.file('word/_rels/document.xml.rels', `${HEADER}<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">`
+      + images.map((_, i) => `<Relationship Id="img${i + 1}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="media/imagen${i + 1}.jpg"/>`).join('')
+      + '</Relationships>');
+    images.forEach((blob, i) => zip.file(`word/media/imagen${i + 1}.jpg`, blob));
+
+    return zip.generateAsync({
+      type: 'blob', compression: 'DEFLATE',
+      mimeType: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+    });
+  }
+
+  Object.assign(Caja, { createDocx });
+})(window.Caja);

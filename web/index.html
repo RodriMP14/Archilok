@@ -1,0 +1,252 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Archilok: edita PDF, Word e imágenes sin subir tus archivos</title>
+  <meta name="description" content="Edita, une y convierte PDF, Word e imágenes en tu propia computadora. Gratis, sin cuenta y sin subir archivos. Para Windows o en el navegador.">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; form-action 'none'; frame-src 'none'; object-src 'none'; base-uri 'none'">
+  <link rel="canonical" href="https://rodrimp14.github.io/Archilok/">
+  <meta property="og:type" content="website">
+  <meta property="og:title" content="Archilok">
+  <meta property="og:description" content="PDF, Word e imágenes, sin subir tus archivos a ningún sitio.">
+  <meta property="og:url" content="https://rodrimp14.github.io/Archilok/">
+  <meta property="og:image" content="https://rodrimp14.github.io/Archilok/portada.png">
+  <meta property="og:locale" content="es_MX">
+  <meta name="twitter:card" content="summary_large_image">
+  <meta name="theme-color" content="#f1f5f4" media="(prefers-color-scheme: light)">
+  <meta name="theme-color" content="#0e1716" media="(prefers-color-scheme: dark)">
+  <link rel="icon" href="app/icon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="estilo.css">
+  <script src="pagina.js"></script>
+</head>
+<body>
+  <!-- {{VERSION}} lo sustituye .github/workflows/pagina.yml por la versión publicada. -->
+  <a class="saltar" href="#contenido">Ir al contenido</a>
+
+  <header class="cabecera ancho">
+    <a class="marca" href="./">
+      <img src="app/icon.svg" alt="" width="36" height="36">
+      <span>Archi<b>lok</b></span>
+    </a>
+    <nav aria-label="Secciones">
+      <a href="#herramientas">Herramientas</a>
+      <a href="ayuda.html">Ayuda</a>
+      <a href="opiniones.html">Opiniones</a>
+      <a href="#descargar">Descargar</a>
+    </nav>
+    <a class="boton abrir" href="app/index.html">Abrir Archilok</a>
+  </header>
+
+  <main id="contenido">
+    <section class="portada">
+      <div class="ancho">
+        <div class="presentacion">
+        <div>
+        <h1>PDF, Word e imágenes, sin subir tus archivos a ningún sitio</h1>
+        <p class="entrada">Archilok edita, une y convierte en tu propia computadora. Gratis, sin cuenta y sin anuncios.</p>
+        <div class="botones">
+          <a class="boton solo-windows" href="https://github.com/RodriMP14/Archilok/releases/download/v{{VERSION}}/Archilok-Instalador-{{VERSION}}.exe">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4v12M7 11l5 5 5-5M4 20h16"/></svg>Descargar para Windows</a>
+          <a class="boton web" href="app/index.html">Usar en el navegador</a>
+        </div>
+        <p class="nota">Versión {{VERSION}} para Windows de 64 bits, 13 MB. En el navegador no se instala nada.</p>
+        </div>
+        <div>
+          <!-- Entra un archivo y sale convertido, sin salir de Archilok. -->
+          <div class="escena" aria-hidden="true">
+            <span class="hoja entra uno pdf">PDF</span><span class="hoja sale uno word">Word</span>
+            <span class="hoja entra dos imagen">HEIC</span><span class="hoja sale dos imagen">JPG</span>
+            <span class="hoja entra tres word">Word</span><span class="hoja sale tres pdf">PDF</span>
+            <img src="app/icon.svg" alt="" width="176" height="176">
+          </div>
+          <button class="pausa" type="button" hidden>Pausar animación</button>
+        </div>
+        </div>
+        <picture class="captura sube">
+          <source srcset="capturas/editar-oscuro.webp" media="(prefers-color-scheme: dark)">
+          <img src="capturas/editar.webp" width="1800" height="1200" alt="El editor de PDF de Archilok con un contrato abierto, una frase resaltada y un sello que dice Revisado.">
+        </picture>
+      </div>
+    </section>
+
+    <section id="herramientas" class="ancho herramientas">
+      <h2>¿Qué necesitas hacer?</h2>
+      <p class="bajada">Son 11 herramientas, ordenadas como en el programa. Elige una y se abre aquí mismo, en tu navegador.</p>
+      <div class="grupos">
+        <div class="grupo pdf">
+          <h3>Editar y organizar</h3>
+          <ul>
+            <li><a href="app/index.html#editar-pdf"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 20h4L19 9l-4-4L4 16zM13 7l4 4"/></svg><span><strong>Editar PDF</strong> Cambia textos, firma, sella, dibuja y censura datos.</span></a></li>
+            <li><a href="app/index.html#unir-pdf"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 3v3c0 4 6 4 6 9v6M18 3v3c0 4-6 4-6 9M9 18l3 3 3-3"/></svg><span><strong>Unir PDFs</strong> Junta varios, con las páginas y el orden que elijas.</span></a></li>
+            <li><a href="app/index.html#comprimir-pdf"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v6M9 6l3 3 3-3M12 21v-6M9 18l3-3 3 3M4 12h16"/></svg><span><strong>Comprimir PDF</strong> Para que quepa en un correo o donde lo subas.</span></a></li>
+          </ul>
+        </div>
+        <div class="grupo word">
+          <h3>Pasar a otro formato</h3>
+          <ul>
+            <li><a href="app/index.html#convertir-pdf"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M14 3H6a1 1 0 0 0-1 1v16a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1V8zM14 3v5h5M8 12l1.5 6 2.5-5 2.5 5 1.5-6"/></svg><span><strong>PDF a Word o Excel</strong> O a texto o imágenes. También lee hojas escaneadas.</span></a></li>
+            <li><a href="app/index.html#word-a-pdf"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M14 3H6a1 1 0 0 0-1 1v16a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1V8zM14 3v5h5"/></svg><span><strong>Word a PDF</strong> Con texto que se puede seleccionar y buscar.</span></a></li>
+            <li><a href="app/index.html#imagenes-a-pdf"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M14 3H6a1 1 0 0 0-1 1v16a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1V8zM14 3v5h5M8 18l3-4 2 2 1.5-2L17 18z"/></svg><span><strong>Imágenes a PDF</strong> Una por página, en el orden que quieras.</span></a></li>
+          </ul>
+        </div>
+        <div class="grupo imagen">
+          <h3>Imágenes</h3>
+          <ul>
+            <li><a href="app/index.html#convertir-imagenes"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 9h13l-4-4M20 15H7l4 4"/></svg><span><strong>Convertir imágenes</strong> Entre JPG, PNG y WebP. Abre los HEIC del iPhone.</span></a></li>
+            <li><a href="app/index.html#comprimir-imagenes"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v6M9 6l3 3 3-3M12 21v-6M9 18l3-3 3 3M4 12h16"/></svg><span><strong>Comprimir imágenes</strong> Reduce el peso y compara el antes y el después.</span></a></li>
+            <li><a href="app/index.html#mejorar-imagenes"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M11 4l1.8 5.2L18 11l-5.2 1.8L11 18l-1.8-5.2L4 11l5.2-1.8zM18 15l.8 2.2L21 18l-2.2.8L18 21l-.8-2.2L15 18l2.2-.8z"/></svg><span><strong>Mejorar imágenes</strong> Agranda fotos pequeñas y les da nitidez.</span></a></li>
+          </ul>
+        </div>
+        <div class="grupo cuidado">
+          <h3>Proteger y limpiar</h3>
+          <ul>
+            <li><a href="app/index.html#proteger-pdf"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 11h12a1 1 0 0 1 1 1v8a1 1 0 0 1-1 1H6a1 1 0 0 1-1-1v-8a1 1 0 0 1 1-1zM8 11V7a4 4 0 0 1 8 0v4"/></svg><span><strong>Contraseña de PDF</strong> Ponla, quítala si la conoces, o libera los que no dejan editar.</span></a></li>
+            <li><a href="app/index.html#quitar-marca"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 19l-5-5a1.5 1.5 0 0 1 0-2l8-8a1.5 1.5 0 0 1 2 0l6 6a1.5 1.5 0 0 1 0 2l-7 7M6 20h14M8.5 8.5l7 7"/></svg><span><strong>Quitar marca de agua</strong> De tus propios documentos, sin tapar lo de debajo.</span></a></li>
+          </ul>
+        </div>
+      </div>
+    </section>
+
+    <section class="ancho pasos">
+      <h2>Listo en tres pasos</h2>
+      <ol>
+        <li><h3>Suelta tu archivo</h3><p>En Inicio, Archilok reconoce si es PDF, Word o imagen y te muestra lo que puedes hacer con él.</p></li>
+        <li><h3>Ajusta lo que quieras</h3><p>Las opciones más usadas ya vienen elegidas. Cambia solo lo que necesites.</p></li>
+        <li><h3>Revisa y guarda</h3><p>Mira el resultado antes de guardarlo. Tu archivo original no cambia, salvo que lo reemplaces.</p></li>
+      </ol>
+    </section>
+
+    <section class="ancho detalle">
+      <div>
+        <h2>De una hoja escaneada a un Word que puedes editar</h2>
+        <p>Archilok reconoce el texto impreso en español e inglés y rehace las tablas. Los logos, los sellos y lo escrito a mano se quedan como imagen, en su sitio.</p>
+        <p>Conviene revisar el resultado: un escaneo borroso o un diseño muy complicado puede necesitar retoques.</p>
+        <p><a class="enlace" href="app/index.html#convertir-pdf">Convertir un PDF a Word</a></p>
+      </div>
+      <picture class="captura aparece">
+        <source srcset="capturas/word-oscuro.webp" media="(prefers-color-scheme: dark)">
+        <img src="capturas/word.webp" width="1800" height="1200" loading="lazy" alt="Un contrato escaneado convertido a Word: el texto y la tabla ya se pueden editar.">
+      </picture>
+    </section>
+
+    <section class="ancho detalle invertido">
+      <div>
+        <h2>Solo las páginas que quieres</h2>
+        <p>Toca las miniaturas o escribe los números, como «1-3, 6, 8-10». Sirve para unir, convertir, numerar, recortar o quitar una marca solo donde haga falta.</p>
+        <p><a class="enlace" href="app/index.html#unir-pdf">Elegir páginas de un PDF</a></p>
+      </div>
+      <picture class="captura aparece">
+        <source srcset="capturas/paginas-oscuro.webp" media="(prefers-color-scheme: dark)">
+        <img src="capturas/paginas.webp" width="1800" height="1200" loading="lazy" alt="Cuadro para elegir páginas, con siete de las doce miniaturas de un PDF marcadas.">
+      </picture>
+    </section>
+
+    <section class="ancho extras">
+      <h2>Para esos trámites que siempre se complican</h2>
+      <ul>
+        <li class="pdf">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v6M9 6l3 3 3-3M12 21v-6M9 18l3-3 3 3M4 12h16"/></svg>
+          <h3>«El archivo no debe pasar de 2 MB»</h3>
+          <p>Pide un peso máximo y Archilok busca la mejor calidad con la que quepa.</p>
+          <a class="enlace" href="app/index.html#comprimir-pdf">Comprimir un PDF</a>
+        </li>
+        <li class="word">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M14 3H6a1 1 0 0 0-1 1v16a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1V8zM14 3v5h5M8 12l1.5 6 2.5-5 2.5 5 1.5-6"/></svg>
+          <h3>Una tabla atrapada en un PDF</h3>
+          <p>Pásala a Excel con los números listos para sumar, también desde un escaneo.</p>
+          <a class="enlace" href="app/index.html#convertir-pdf">Pasar a Excel</a>
+        </li>
+        <li class="cuidado">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 11h12a1 1 0 0 1 1 1v8a1 1 0 0 1-1 1H6a1 1 0 0 1-1-1v-8a1 1 0 0 1 1-1zM8 11V7a4 4 0 0 1 8 0v4"/></svg>
+          <h3>Un PDF que no deja editar ni imprimir</h3>
+          <p>Si se abre sin contraseña, Archilok le quita ese candado y te da una copia libre.</p>
+          <a class="enlace" href="app/index.html#proteger-pdf">Liberar un PDF</a>
+        </li>
+        <li class="imagen">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 20h4L19 9l-4-4L4 16zM13 7l4 4"/></svg>
+          <h3>Se fue la luz a media edición</h3>
+          <p>Archilok guarda una copia en tu equipo y al volver te ofrece recuperar los cambios.</p>
+          <a class="enlace" href="ayuda.html#recuperar">Cómo funciona</a>
+        </li>
+      </ul>
+    </section>
+
+    <section id="privacidad" class="privacidad">
+      <div class="ancho">
+        <svg class="candado aparece" viewBox="0 0 64 64" aria-hidden="true">
+          <path d="M12 54V30a20 20 0 0 1 20-20h9l11 11v33h-9V30a11 11 0 0 0-22 0v24z" fill="#fff"/>
+          <path d="M41 10l11 11H41z" fill="#a9dccd"/>
+          <g class="cierre">
+            <path d="M21 35h22v15H21z" fill="#5bd3ae"/>
+            <circle cx="32" cy="40.5" r="3" fill="#08705a"/>
+            <path d="M30.7 41.5h2.6l1.2 5.5h-5z" fill="#08705a"/>
+          </g>
+        </svg>
+        <div>
+          <h2>Tus archivos se quedan contigo</h2>
+          <p>Un contrato, una identificación o un recibo no tienen por qué pasar por el servidor de nadie. Archilok hace todo el trabajo en tu equipo, también cuando lo usas en el navegador: ningún archivo se envía.</p>
+          <p><strong>Compruébalo.</strong> Abre Archilok, desconecta el internet y une dos PDF. Funciona igual.</p>
+          <p>El programa solo se conecta para saber si hay una versión nueva, y eso se puede apagar. Lo explicamos todo en la <a href="privacidad.html">política de privacidad</a>.</p>
+        </div>
+      </div>
+    </section>
+
+    <section id="descargar" class="ancho descargar">
+      <h2>Instálalo o úsalo aquí</h2>
+      <p class="bajada">Las dos formas tienen las mismas herramientas.</p>
+      <div class="opciones">
+        <div>
+          <h3>En Windows</h3>
+          <ul>
+            <li>Funciona sin internet desde el primer momento.</li>
+            <li>Se abre en su propia ventana y no pide permisos de administrador.</li>
+            <li>Te avisa cuando hay una versión nueva.</li>
+          </ul>
+          <a class="boton" href="https://github.com/RodriMP14/Archilok/releases/download/v{{VERSION}}/Archilok-Instalador-{{VERSION}}.exe">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4v12M7 11l5 5 5-5M4 20h16"/></svg>Descargar el instalador</a>
+          <p class="nota">¿No quieres instalarlo? Baja el <a href="https://github.com/RodriMP14/Archilok/releases/download/v{{VERSION}}/Archilok.exe">programa que se abre directamente</a>.</p>
+        </div>
+        <div>
+          <h3>En el navegador</h3>
+          <ul>
+            <li>No se instala nada y siempre es la última versión.</li>
+            <li>Sirve en Windows, Mac, Linux y celulares. Va mejor en una computadora con Chrome o Edge.</li>
+            <li>Necesita internet la primera vez que abres cada herramienta.</li>
+          </ul>
+          <a class="boton web" href="app/index.html">Abrir Archilok</a>
+        </div>
+      </div>
+
+      <details>
+        <summary>Windows dice que protegió mi equipo. ¿Qué hago?</summary>
+        <p>Ese aviso sale con los programas que no tienen una firma digital de pago, y Archilok todavía no la tiene. Si lo descargaste desde esta página, pulsa <strong>Más información</strong> y luego <strong>Ejecutar de todas formas</strong>.</p>
+        <p>Si prefieres no instalarlo, la versión del navegador hace lo mismo.</p>
+      </details>
+      <details>
+        <summary>¿Cómo se actualiza?</summary>
+        <p>En Windows aparece un botón en el menú cuando hay una versión nueva; al pulsarlo se actualiza y se vuelve a abrir. En el navegador se actualiza sola.</p>
+      </details>
+      <details>
+        <summary>¿Puede abrir un PDF con contraseña?</summary>
+        <p>Sí, si la conoces: Archilok te la pide al abrirlo. También puedes quitarla para siempre o ponérsela a tus documentos. Y si un PDF se abre solo pero no deja editarlo ni imprimirlo, le quita ese candado sin pedirte nada. Lo que no hace es adivinar contraseñas.</p>
+      </details>
+      <p class="mas">¿Otra duda? Mira la <a href="ayuda.html">ayuda de Archilok</a>.</p>
+    </section>
+
+    <section class="ancho invitacion">
+      <h2>¿Qué le falta a Archilok?</h2>
+      <p>Estamos preparando un espacio para que cuentes tus ideas, lo que falla y qué te parece. <strong>Disponible próximamente.</strong></p>
+    </section>
+  </main>
+
+  <footer class="ancho pie">
+    <p>Archilok {{VERSION}}<br>© 2026 RodriMP14. Todos los derechos reservados.</p>
+    <ul>
+      <li><a href="ayuda.html">Ayuda</a></li>
+      <li><a href="privacidad.html">Privacidad</a></li>
+      <li><a href="terminos.html">Términos de uso</a></li>
+    </ul>
+  </footer>
+</body>
+</html>

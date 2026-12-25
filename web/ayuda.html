@@ -1,0 +1,207 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Ayuda de Archilok</title>
+  <meta name="description" content="Cómo instalar Archilok y usar cada herramienta de PDF, Word e imágenes, con atajos de teclado y solución de problemas.">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; form-action 'none'; frame-src 'none'; object-src 'none'; base-uri 'none'">
+  <link rel="canonical" href="https://rodrimp14.github.io/Archilok/ayuda.html">
+  <meta name="theme-color" content="#f1f5f4" media="(prefers-color-scheme: light)">
+  <meta name="theme-color" content="#0e1716" media="(prefers-color-scheme: dark)">
+  <link rel="icon" href="app/icon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="estilo.css">
+  <script src="pagina.js"></script>
+</head>
+<body>
+  <a class="saltar" href="#contenido">Ir al contenido</a>
+  <header class="cabecera ancho">
+    <a class="marca" href="./">
+      <img src="app/icon.svg" alt="" width="36" height="36">
+      <span>Archi<b>lok</b></span>
+    </a>
+    <nav aria-label="Secciones">
+      <a href="./#herramientas">Herramientas</a>
+      <a href="ayuda.html" aria-current="page">Ayuda</a>
+      <a href="opiniones.html">Opiniones</a>
+      <a href="./#descargar">Descargar</a>
+    </nav>
+    <a class="boton abrir" href="app/index.html">Abrir Archilok</a>
+  </header>
+
+  <main id="contenido" class="ancho documento">
+    <div class="titulo">
+      <h1>Ayuda</h1>
+      <p class="entrada">Cómo empezar, para qué sirve cada herramienta y qué hacer si algo no sale bien.</p>
+    </div>
+    <nav class="indice" aria-label="En esta página">
+      <a href="#empezar">Empezar</a>
+      <a href="#pasos">Usar una herramienta</a>
+      <a href="#editar">Editar PDF</a>
+      <a href="#recuperar">Recuperar cambios</a>
+      <a href="#datos">Ocultar datos</a>
+      <a href="#unir">Unir y elegir páginas</a>
+      <a href="#word">PDF y Word</a>
+      <a href="#comprimir">Comprimir PDF</a>
+      <a href="#clave">PDF con contraseña</a>
+      <a href="#marca">Quitar marca de agua</a>
+      <a href="#imagenes">Imágenes</a>
+      <a href="#ajustes">Configuración</a>
+      <a href="#problemas">Problemas frecuentes</a>
+    </nav>
+    <div class="texto">
+      <section id="empezar">
+        <h2>Empezar</h2>
+        <h3>En Windows</h3>
+        <ol>
+          <li><a href="./#descargar">Descarga el instalador</a> y ábrelo.</li>
+          <li>Si Windows muestra un aviso azul, mira <a href="#aviso">qué significa y qué hacer</a>.</li>
+          <li>Sigue los pasos. No hace falta ser administrador.</li>
+        </ol>
+        <p>Funciona en Windows de 64 bits. Para quitarlo, búscalo en Configuración de Windows, en Aplicaciones instaladas.</p>
+        <h3>En el navegador</h3>
+        <p><a href="app/index.html">Abre Archilok</a> y listo. Va mejor en Chrome o Edge. Después de la primera visita también se abre sin internet, aunque leer escaneos, mejorar fotos y abrir HEIC necesitan conexión la primera vez que los uses.</p>
+      </section>
+
+      <section id="pasos">
+        <h2>Usar una herramienta</h2>
+        <ol>
+          <li>Elige la herramienta en el menú, o suelta un archivo en Inicio y Archilok te dice qué puedes hacer con él.</li>
+          <li>Añade tus archivos: arrástralos o haz clic para elegirlos.</li>
+          <li>Cambia las opciones que necesites y pulsa el botón principal.</li>
+          <li>Revisa la vista previa y pulsa <strong>Guardar cambios</strong>.</li>
+        </ol>
+        <p>Tu archivo original no se modifica, salvo que al guardar elijas el mismo nombre en la misma carpeta.</p>
+      </section>
+
+      <section id="editar">
+        <h2>Editar PDF</h2>
+        <p>Las opciones están repartidas en pestañas: Texto, Marcar, Dibujar, Insertar, Quitar y Páginas. Deshacer y rehacer están arriba a la derecha.</p>
+        <ul>
+          <li><strong>Cambiar un texto:</strong> tócalo y escribe. La letra puede variar un poco.</li>
+          <li><strong>Rellenar una línea vacía:</strong> tócala y el texto se apoya en ella.</li>
+          <li><strong>Buscar y reemplazar:</strong> cambia una palabra en todo el documento.</li>
+          <li><strong>Firmar:</strong> dibuja tu firma o usa una imagen. Es una firma visual, no una firma electrónica con certificado.</li>
+          <li><strong>Páginas:</strong> ordénalas, gíralas, elimínalas, numéralas, extráelas o añade las de otro PDF.</li>
+        </ul>
+        <p>En un PDF escaneado el texto es parte de una foto, así que no se puede reescribir. Puedes taparlo y escribir encima, o <a href="#word">convertirlo a Word</a>.</p>
+        <h3>Atajos de teclado</h3>
+        <dl class="atajos">
+          <div><dt><kbd>Ctrl</kbd> <kbd>S</kbd></dt><dd>Guardar</dd></div>
+          <div><dt><kbd>Ctrl</kbd> <kbd>Z</kbd></dt><dd>Deshacer</dd></div>
+          <div><dt><kbd>Ctrl</kbd> <kbd>Y</kbd></dt><dd>Rehacer</dd></div>
+          <div><dt><kbd>Ctrl</kbd> <kbd>F</kbd></dt><dd>Buscar</dd></div>
+          <div><dt><kbd>Ctrl</kbd> <kbd>C</kbd></dt><dd>Copiar lo elegido</dd></div>
+          <div><dt><kbd>Ctrl</kbd> <kbd>V</kbd></dt><dd>Pegar</dd></div>
+          <div><dt><kbd>Ctrl</kbd> <kbd>D</kbd></dt><dd>Duplicar</dd></div>
+          <div><dt><kbd>Supr</kbd></dt><dd>Quitar lo elegido</dd></div>
+        </dl>
+      </section>
+
+      <section id="recuperar">
+        <h2>Recuperar cambios sin guardar</h2>
+        <p>Mientras editas un PDF, Archilok guarda una copia en tu equipo. Si se va la luz o se cierra el programa, al volver a abrirlo pulsa <strong>Recuperar</strong> y sigue donde estabas. La copia se borra al guardar, al quitar el archivo o a los 7 días, y se puede apagar en Configuración.</p>
+        <p>De los PDF con contraseña no se guarda copia, para no dejarlos abiertos en el disco.</p>
+      </section>
+
+      <section id="datos">
+        <h2>Ocultar datos de verdad</h2>
+        <p>Antes de enviar un documento con datos privados, elige bien la opción:</p>
+        <ul>
+          <li><strong>Censurar</strong> elimina los datos. La página se convierte en imagen y lo censurado ya no se puede recuperar.</li>
+          <li><strong>Tapar</strong> solo pone un color encima. El dato sigue dentro del archivo.</li>
+          <li><strong>Recortar</strong> deja de mostrar los bordes, pero siguen dentro del archivo.</li>
+        </ul>
+        <p>Para un número de cuenta, una dirección o una identificación, usa siempre Censurar y abre el PDF guardado para comprobarlo.</p>
+      </section>
+
+      <section id="unir">
+        <h2>Unir y elegir páginas</h2>
+        <p>En <strong>Unir PDFs</strong>, añade los archivos y ponlos en orden. Con el botón de páginas eliges cuáles usar de cada uno: toca las miniaturas o escribe los números, por ejemplo <kbd>1-3, 6, 8-10</kbd>.</p>
+        <p>El mismo cuadro aparece en las demás herramientas de PDF. También sirve para sacar unas páginas de un solo documento.</p>
+      </section>
+
+      <section id="word">
+        <h2>PDF y Word</h2>
+        <h3 id="excel">De PDF a Excel</h3>
+        <p>Pasa las tablas a una hoja de cálculo, con los números listos para sumar. Si la tabla sigue en varias páginas, la junta en una sola. Elige <strong>Todo el contenido</strong> si también quieres el texto que hay alrededor.</p>
+        <p>Los códigos con ceros delante, los teléfonos y las fechas se quedan como texto para que Excel no los cambie. Revisa los totales con el original.</p>
+        <h3>De PDF a Word, texto o imágenes</h3>
+        <p>Recupera el texto, las tablas y las imágenes. Si el PDF es un escaneo, elige <strong>Leer el texto</strong>: reconoce español e inglés impresos y tarda unos segundos por página. Lo escrito a mano se queda como imagen.</p>
+        <p>En Word, lo que se leyó con dudas sale marcado en amarillo. Revisa eso primero, pero compara también los importes, las fechas y los nombres: una copia borrosa puede engañar al lector aunque no lo marque.</p>
+        <p>Compara el resultado con el original, sobre todo números, nombres y fechas. Los diseños complicados pueden necesitar retoques.</p>
+        <h3>De Word a PDF</h3>
+        <p>Abre documentos .docx. Si el tuyo es .doc, ábrelo en Word y guárdalo como .docx. Archilok usa letras parecidas a las del documento, así que algún salto de línea puede cambiar; revisa los gráficos y los cuadros de texto.</p>
+      </section>
+
+      <section id="comprimir">
+        <h2>Comprimir PDF</h2>
+        <p>Casi siempre basta con <strong>Recomendada</strong>. Si una página te pide un peso máximo, elige <strong>Con límite</strong> y escríbelo: Archilok busca la mejor calidad que quepa.</p>
+        <p>Lo que se reduce son las fotos y los escaneos. Un PDF que solo tiene texto ya pesa poco y puede no bajar más.</p>
+      </section>
+
+      <section id="clave">
+        <h2>PDF con contraseña</h2>
+        <p>Si abres un PDF protegido en cualquier herramienta, Archilok te pide la contraseña. No la guarda.</p>
+        <p>En <strong>Contraseña de PDF</strong> puedes ponerla a tus documentos o quitarla de los que ya la tienen. Usa una larga y apúntala: si la olvidas, nadie puede recuperarla, tampoco nosotros.</p>
+        <p>Hay PDF que se abren solos pero no dejan editarlos, copiarlos ni imprimirlos. Ese candado no es una contraseña de verdad, así que Archilok lo quita sin pedirte nada: arrástralo a <strong>Contraseña de PDF</strong> y te da una copia libre.</p>
+        <p>Al editar o convertir un PDF protegido, el archivo nuevo se guarda sin contraseña. Si la necesita, vuelve a ponérsela.</p>
+      </section>
+
+      <section id="marca">
+        <h2>Quitar marca de agua</h2>
+        <p>Archilok busca las marcas y las señala. Si falta alguna, tócala en la página. Al quitarla no se borra lo que hay debajo.</p>
+        <p>Si la página entera es una foto o un escaneo, la marca forma parte de la imagen y no se puede separar. Usa esta herramienta solo con documentos tuyos o con permiso de su autor.</p>
+        <p>Al terminar, pulsa <strong>Quitar archivo</strong> para dejar la herramienta vacía. Solo lo cierra en Archilok: tu archivo no se borra del equipo.</p>
+      </section>
+
+      <section id="imagenes">
+        <h2>Imágenes</h2>
+        <ul>
+          <li><strong>Convertir:</strong> entre JPG, PNG y WebP. Abre los HEIC del iPhone, pero no crea archivos HEIC.</li>
+          <li><strong>Comprimir:</strong> baja la calidad poco a poco y compara antes de guardar.</li>
+          <li><strong>Mejorar:</strong> agranda la foto con inteligencia artificial que se ejecuta en tu equipo. Los detalles finos son una estimación: no la uses para leer una matrícula o identificar a alguien.</li>
+          <li><strong>Imágenes a PDF:</strong> pone una por página, en tamaño A4, Carta o según la imagen.</li>
+        </ul>
+      </section>
+
+      <section id="ajustes">
+        <h2>Configuración</h2>
+        <p>Está al final del menú, junto al engranaje; en el celular, arriba a la derecha. Tiene cuatro apartados:</p>
+        <ul>
+          <li><strong>Apariencia:</strong> tema claro u oscuro, tamaño de la letra e idioma (español o inglés).</li>
+          <li><strong>Al abrir y guardar:</strong> la pantalla con la que se abre y dónde se guardan los archivos.</li>
+          <li><strong>Editor de PDF:</strong> la copia para recuperar cambios, el formato de la fecha y tu firma guardada, que puedes borrar.</li>
+          <li><strong>Actualizaciones:</strong> qué versión tienes y qué novedades trae.</li>
+        </ul>
+        <p>En Windows, en Actualizaciones se buscan las versiones nuevas y se apaga el aviso de versión nueva.</p>
+      </section>
+
+      <section id="problemas">
+        <h2>Problemas frecuentes</h2>
+        <h3 id="aviso">Windows dice que protegió mi equipo</h3>
+        <p>Sale con los programas que no tienen una firma digital de pago, y Archilok todavía no la tiene. Si lo descargaste desde esta página, pulsa <strong>Más información</strong> y luego <strong>Ejecutar de todas formas</strong>. Si prefieres no instalarlo, usa la versión del navegador.</p>
+        <h3>«Este PDF está protegido»</h3>
+        <p>Actualiza Archilok: las versiones nuevas te piden la contraseña y lo abren.</p>
+        <h3>No reconoce bien un escaneo</h3>
+        <p>Escanéalo derecho, con buena luz y a 300 ppp si puedes. Una foto borrosa o con sombras da más errores.</p>
+        <h3>Tarda mucho o se queda sin memoria</h3>
+        <p>Prueba con menos archivos o con otros más pequeños, y cierra las pestañas que no uses. En un celular los documentos grandes cuestan más que en una computadora.</p>
+        <h3>No encuentro el archivo guardado</h3>
+        <p>Mira en la carpeta Descargas. En Configuración puedes pedir que te pregunte dónde guardar cada vez, si tu navegador lo permite.</p>
+        <h3>Sigue sin funcionar</h3>
+        <p>Cierra Archilok, vuelve a abrirlo y comprueba que tienes la última versión. Próximamente podrás avisarnos desde la <a href="opiniones.html">página de opiniones</a>.</p>
+      </section>
+    </div>
+  </main>
+
+  <footer class="ancho pie">
+    <p>Archilok {{VERSION}}<br>© 2026 RodriMP14. Todos los derechos reservados.</p>
+    <ul>
+      <li><a href="ayuda.html">Ayuda</a></li>
+      <li><a href="privacidad.html">Privacidad</a></li>
+      <li><a href="terminos.html">Términos de uso</a></li>
+    </ul>
+  </footer>
+</body>
+</html>

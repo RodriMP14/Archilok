@@ -1,0 +1,63 @@
+# Publica en Releases el instalador, el programa y el ZIP que llegan ya hechos en la rama «entrega».
+# Se ejecuta con cada subida a main, pero solo publica si a esa versión le faltan archivos.
+name: Publicar versión
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: publicar
+
+jobs:
+  publicar:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Buscar la versión
+        id: version
+        run: |
+          version=$(sed -n "s/^const VERSION = '\([0-9.]*\)'.*/\1/p" app/sw.js)
+          test -n "$version"
+          published=$(gh api "repos/$GH_REPO/releases?per_page=100" --jq ".[] | select(.tag_name == \"v$version\") | .assets[].name")
+          missing=false
+          for file in "Archilok-Instalador-$version.exe" Archilok.exe archilok.zip; do
+            grep -qxF "$file" <<< "$published" || missing=true
+          done
+          echo "Versión $version. ¿Faltan archivos? $missing"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "missing=$missing" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: steps.version.outputs.missing == 'true'
+        with:
+          ref: entrega
+          path: entrega
+          persist-credentials: false
+
+      - name: Publicar
+        if: steps.version.outputs.missing == 'true'
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          cd entrega
+          sha256sum --check SHA256SUMS
+          test "$(wc -l < SHA256SUMS)" = 3
+          files=("Archilok-Instalador-$VERSION.exe" Archilok.exe archilok.zip)
+          ls "${files[@]}"
+          gh release view "v$VERSION" > /dev/null 2>&1 ||
+            gh release create "v$VERSION" --target "$GITHUB_SHA" --title "Archilok $VERSION" --notes-file notas.md
+          gh release upload "v$VERSION" "${files[@]}" --clobber
+          # Los archivos ya están en Releases: la rama sobra.
+          gh api -X DELETE "repos/$GH_REPO/git/refs/heads/entrega"

@@ -1,0 +1,111 @@
+<!DOCTYPE html>
+<!-- Archilok © 2026 RodriMP14. Todos los derechos reservados. -->
+<html lang="es" class="cargando">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>Archilok</title>
+  <meta name="description" content="Une, edita y convierte PDF; convierte, comprime y mejora imágenes sin que salgan de tu dispositivo.">
+
+  <!-- La promesa de privacidad, impuesta por el navegador: la página no puede hacer
+       peticiones de red (fetch, XHR, WebSocket, beacon) ni enviar formularios. La única
+       dirección permitida es la lista de versiones, para saber si hay una nueva. -->
+  <meta http-equiv="Content-Security-Policy"
+        content="connect-src blob: data: https://api.github.com/repos/RodriMP14/Archilok/releases; img-src 'self' blob: data:; form-action 'none'; frame-src 'none'; object-src 'none'; base-uri 'none'">
+
+  <link rel="icon" href="icon.svg" type="image/svg+xml">
+  <style>.cargando body { visibility: hidden }</style>
+  <script>
+    (function () {
+      var theme = null;
+      try {
+        theme = (JSON.parse(localStorage.getItem('ajustes')) || {}).theme || localStorage.getItem('tema');
+      } catch (error) { /* bloqueado o dañado */ }
+      if (theme !== 'dark' && theme !== 'light') {
+        theme = matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
+      }
+      document.documentElement.dataset.theme = theme;
+    })();
+  </script>
+
+  <!-- Se genera con estilos/generar.ps1 a partir de estilos/entrada.css. -->
+  <link rel="stylesheet" href="archilok.css">
+
+  <script defer src="vendor/pdf-lib.min.js"></script>
+  <script defer src="vendor/jszip.min.js"></script>
+  <!-- heic2any, pdf.js, TensorFlow.js y los modelos se cargan solo cuando hacen falta. -->
+  <script defer src="js/i18n.js"></script>
+  <script defer src="js/en.js"></script>
+  <script defer src="js/core.js"></script>
+  <script defer src="js/files.js"></script>
+  <script defer src="js/images.js"></script>
+  <script defer src="js/pdf-crypto.js"></script>
+  <script defer src="js/pdf.js"></script>
+  <script defer src="js/pdf-reader.js"></script>
+  <script defer src="js/ocr.js"></script>
+  <script defer src="js/pdf-layout.js"></script>
+  <script defer src="js/watermark.js"></script>
+  <script defer src="js/pdf-flatten.js"></script>
+  <script defer src="js/pdf-compress.js"></script>
+  <script defer src="js/pdf-editor.js"></script>
+  <script defer src="js/docx.js"></script>
+  <script defer src="js/xlsx.js"></script>
+  <script defer src="js/docx-pdf.js"></script>
+  <script defer src="js/enhance.js"></script>
+  <script defer src="js/preview.js"></script>
+  <script defer src="js/ui.js"></script>
+  <script defer src="js/page-picker.js"></script>
+  <script defer src="js/drafts.js"></script>
+  <script defer src="js/signature.js"></script>
+  <script defer src="js/page-organizer.js"></script>
+  <script defer src="js/tools/pdf-tools.js"></script>
+  <script defer src="js/tools/convert-images.js"></script>
+  <script defer src="js/tools/compress-images.js"></script>
+  <script defer src="js/tools/convert-pdf.js"></script>
+  <script defer src="js/tools/word-to-pdf.js"></script>
+  <script defer src="js/tools/compress-pdf.js"></script>
+  <script defer src="js/tools/protect-pdf.js"></script>
+  <script defer src="js/tools/edit-pdf.js"></script>
+  <script defer src="js/tools/remove-watermark.js"></script>
+  <script defer src="js/tools/enhance-images.js"></script>
+  <script defer src="js/novedades.js"></script>
+  <script defer src="js/updates.js"></script>
+  <script defer src="js/settings.js"></script>
+  <script defer src="js/guia.js"></script>
+  <script defer src="js/home.js"></script>
+  <script defer src="js/app.js"></script>
+</head>
+
+<body class="min-h-dvh bg-page font-sans text-ink antialiased md:grid md:grid-cols-[16rem_minmax(0,1fr)]">
+  <noscript><style>.cargando body { visibility: visible }</style><p>Esta aplicación necesita JavaScript para procesar los archivos en tu navegador.</p></noscript>
+
+  <header class="flex items-center justify-between gap-2 px-4 pt-4 md:sticky md:top-0 md:h-dvh md:flex-col md:items-stretch md:justify-start md:gap-3 md:overflow-y-auto md:border-r md:border-line md:bg-surface md:p-4">
+    <a href="#inicio" class="flex items-center gap-3 rounded-xl font-title text-lg font-semibold tracking-tight md:px-2 md:pt-1">
+      <img src="icon.svg" alt="" width="36" height="36" class="size-9">
+      <span>Archi<span class="text-accent">lok</span><span id="version" class="block font-sans text-xs font-normal tracking-normal text-muted"></span></span>
+    </a>
+
+    <nav id="nav" aria-label="Herramientas" class="flex max-md:fixed max-md:inset-x-0 max-md:bottom-0 max-md:z-20 max-md:gap-1 max-md:border-t max-md:border-line max-md:bg-surface max-md:px-2 max-md:pt-1.5 max-md:pb-[max(0.375rem,env(safe-area-inset-bottom))] md:flex-col md:gap-0.5"></nav>
+
+    <div class="flex items-center gap-1 md:mt-auto md:flex-col md:items-stretch md:gap-2 md:pt-3">
+      <div aria-live="polite">
+        <button id="aviso" type="button" hidden class="flex w-full items-center gap-2 rounded-xl bg-accent px-3 py-2 text-left text-sm text-on-accent shadow-sm transition-colors hover:bg-accent-strong max-md:text-xs"></button>
+      </div>
+      <p class="flex items-start gap-2 text-xs text-muted max-md:sr-only md:px-3">
+        <span id="candado" class="flex text-accent"></span>
+        <span data-tx>Tus archivos nunca salen de tu dispositivo.</span>
+      </p>
+      <div class="flex md:border-t md:border-line md:pt-2">
+        <button id="configuracion" type="button" class="flex min-h-10 items-center gap-3 rounded-lg md:flex-1 px-3 text-sm text-muted transition-colors hover:bg-page hover:text-ink"></button>
+        <button id="tema" type="button" class="flex min-h-10 items-center gap-3 rounded-lg px-3 text-sm text-muted transition-colors hover:bg-page hover:text-ink"></button>
+      </div>
+    </div>
+  </header>
+
+  <main class="mx-auto w-full max-w-6xl min-w-0 px-4 pt-5 pb-28 md:px-8 md:pt-8 md:pb-10">
+    <div id="recuperar"></div>
+    <div id="herramientas"></div>
+    <p class="mt-8 text-center text-sm text-muted md:hidden" data-tx>Procesamiento 100% local: tus archivos nunca salen de tu dispositivo.</p>
+  </main>
+</body>
+</html>
