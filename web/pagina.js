@@ -24,8 +24,19 @@ document.addEventListener('DOMContentLoaded', () => {
   const pausa = document.querySelector('.pausa');
   if (!escena || !pausa) return;
   pausa.hidden = false;
+  // Fuera de la pantalla la animación no gasta nada.
+  new IntersectionObserver(([{ isIntersecting }]) => escena.classList.toggle('fuera', !isIntersecting)).observe(escena);
   pausa.addEventListener('click', () => {
     const quieta = escena.classList.toggle('quieta');
     pausa.textContent = quieta ? 'Seguir animación' : 'Pausar animación';
   });
 });
+
+// Al acercarse a un botón de Archilok se adelanta lo que más tarda en bajar, para que abra antes.
+const PRIMERO = ['app/index.html', 'app/archilok.css', 'app/vendor/pdf-lib.min.js', 'app/vendor/jszip.min.js'];
+function adelantar({ target }) {
+  if (!target.closest?.('a[href^="app/"]') || navigator.connection?.saveData) return;
+  for (const tipo of ['pointerover', 'focusin']) document.removeEventListener(tipo, adelantar);
+  for (const href of PRIMERO) document.head.append(Object.assign(document.createElement('link'), { rel: 'prefetch', href }));
+}
+for (const tipo of ['pointerover', 'focusin']) document.addEventListener(tipo, adelantar, { passive: true });
