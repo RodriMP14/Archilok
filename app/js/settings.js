@@ -26,6 +26,13 @@
       onChange: (value) => { settings.set({ [key]: value }); warnStorage(); onChange?.(value); },
     }));
 
+    /** Windows solo deja que elija la persona: el botón abre su pantalla de aplicaciones predeterminadas. */
+    const openWithRow = () => (window.archilokInstalado || window.archilokTienda
+      ? row(tx('Abrir los PDF con doble clic'), tx('En la pantalla de Windows que se abre, busca «.pdf» y elige Archilok.'), h('button', {
+        type: 'button', class: `${styles.SECONDARY} text-sm`, onclick: () => window.chrome.webview.postMessage('predeterminada'),
+      }, tx('Elegir en Windows')))
+      : '');
+
     function languageRow() {
       let wanted = Caja.language;
       const confirm = h('div', { class: 'mt-3 space-y-3 rounded-xl bg-page p-4 text-sm', hidden: true, role: 'status' },
@@ -80,6 +87,7 @@
         window.showSaveFilePicker
           ? choice('saveTo', tx('Al guardar'), [['ask', tx('Preguntar dónde')], ['downloads', tx('Usar Descargas')]])
           : row(tx('Al guardar'), tx('Este navegador siempre guarda en Descargas.')),
+        openWithRow(),
       ] },
       { id: 'editor', label: tx('Editor de PDF'), icon: 'edit', rows: () => [
         choice('drafts', tx('Guardar una copia mientras editas un PDF'), YES_NO,

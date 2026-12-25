@@ -9,7 +9,7 @@
   const toneOf = (color) => `--tone:var(--${color});--tone-soft:var(--${color}-soft)`;
   const HOME_TONE = '--tone:var(--accent);--tone-soft:var(--soft)';
   const GROUPS = [
-    { title: tx('Editar y organizar'), tone: toneOf('pdf'), ids: ['editar-pdf', 'unir-pdf', 'comprimir-pdf'] },
+    { title: tx('Editar y organizar'), tone: toneOf('pdf'), ids: ['editar-pdf', 'unir-pdf', 'dividir-pdf', 'comprimir-pdf'] },
     { title: tx('Pasar a otro formato'), tone: toneOf('word'), ids: ['convertir-pdf', 'word-a-pdf', 'imagenes-a-pdf'] },
     { title: tx('Imágenes'), tone: toneOf('image'), ids: ['convertir-imagenes', 'comprimir-imagenes', 'mejorar-imagenes'] },
     { title: tx('Proteger y limpiar'), tone: toneOf('care'), ids: ['proteger-pdf', 'quitar-marca'] },
@@ -104,6 +104,24 @@
     active.workspace.setDragging(false);
     active.workspace.addFiles([...event.dataTransfer.files]);
   });
+
+  // --- Archivos abiertos desde Windows (doble clic o «Abrir con») ---------------
+  if (Caja.isDesktop) {
+    window.chrome.webview.addEventListener('message', async ({ data, additionalObjects }) => {
+      if (!data.abrir) return;
+      // Copia en memoria: así se puede guardar encima del original y seguir trabajando.
+      const files = await Promise.all([...additionalObjects].map(async (handle) => {
+        const file = await handle.getFile();
+        return new File([await file.arrayBuffer()], file.name, { type: file.type, lastModified: file.lastModified });
+      }));
+      // Un PDF se abre para leerlo y editarlo; con lo demás se pregunta qué hacer.
+      const isOnePdf = files.length === 1 && /\.pdf$/i.test(files[0].name);
+      const tool = tools.find(({ id }) => id === (isOnePdf ? 'editar-pdf' : 'inicio'));
+      location.hash = tool.id;
+      tool.workspace.addFiles(files);
+    });
+    window.chrome.webview.postMessage('listo');
+  }
 
   // --- Cambios que quedaron sin guardar -------------------------------------
   const editTool = tools.find(({ id }) => id === 'editar-pdf');

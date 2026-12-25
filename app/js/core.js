@@ -44,6 +44,8 @@ Caja.isWeb = location.protocol.startsWith('http') && !Caja.isDesktop; // Abierta
 
   const ICONS = {
     merge: '<path d="M6 3v3c0 4 6 4 6 9v6M18 3v3c0 4-6 4-6 9M9 18l3 3 3-3"/>',
+    split: '<path d="M12 3v6c0 5-6 5-6 11M12 9c0 5 6 5 6 11M3 17l3 3 3-3M15 17l3 3 3-3"/>',
+    print: '<path d="M7 8V3h10v5M7 17H5a1 1 0 0 1-1-1V9a1 1 0 0 1 1-1h14a1 1 0 0 1 1 1v7a1 1 0 0 1-1 1h-2M7 14h10v7H7zM16.500 11h.01"/>',
     convert: '<path d="M4 9h13l-4-4M20 15H7l4 4"/>',
     compress: '<path d="M12 3v6M9 6l3 3 3-3M12 21v-6M9 18l3-3 3 3M4 12h16"/>',
     imagePdf: '<path d="M14 3H6a1 1 0 0 0-1 1v16a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1V8zM14 3v5h5M8 18l3-4 2 2 1.500-2L17 18z"/>',

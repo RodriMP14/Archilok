@@ -68,6 +68,7 @@
       runningCard = section.parentElement;
       section.replaceChildren(h('p', { class: 'text-sm' }, tx('Descargando…')), bar);
       webview.addEventListener('message', function listen({ data }) {
+        if (!data.actualizacion) return;
         if (data.actualizacion === 'avance') { paint(data.porcentaje); return; }
         webview.removeEventListener('message', listen);
         if (data.actualizacion === 'lista') {

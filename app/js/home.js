@@ -10,7 +10,7 @@
   // Qué abre cada herramienta.
   const ACCEPTS = {
     'unir-pdf': ['pdf'], 'editar-pdf': ['pdf'], 'quitar-marca': ['pdf'], 'convertir-pdf': ['pdf'], 'word-a-pdf': ['docx'],
-    'comprimir-pdf': ['pdf'], 'proteger-pdf': ['pdf'],
+    'dividir-pdf': ['pdf'], 'comprimir-pdf': ['pdf'], 'proteger-pdf': ['pdf'],
     'convertir-imagenes': IMAGES, 'comprimir-imagenes': IMAGES, 'mejorar-imagenes': IMAGES, 'imagenes-a-pdf': IMAGES,
   };
   const ONE_FILE = ['editar-pdf', 'quitar-marca'];

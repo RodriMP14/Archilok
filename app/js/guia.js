@@ -16,6 +16,11 @@
       ['grip', tx('Elige el orden'), tx('Arrastra los archivos en la lista para colocarlos.')],
       ['grid', tx('Solo lo que necesitas'), tx('Escoge las páginas de cada PDF. También sirve para sacar una parte de uno solo.')],
     ],
+    'dividir-pdf': [
+      ['split', tx('Como tú quieras'), tx('Página por página, cada varias páginas o las partes que escribas.')],
+      ['compress', tx('Por peso'), tx('Archivos que no pasen, por ejemplo, de 10 MB para enviarlos por correo.')],
+      ['layers', tx('Todo junto en un ZIP'), tx('Con nombres que dicen qué páginas lleva cada archivo.')],
+    ],
     'comprimir-pdf': [
       ['compress', tx('Tú decides cuánto'), tx('Elige la calidad, o pide un peso máximo, por ejemplo 2 MB.')],
       ['search', tx('El texto se conserva'), tx('Se puede seguir copiando y buscando.')],

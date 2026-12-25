@@ -43,10 +43,64 @@
 
   /** Nuevo PDF solo con esas páginas (índices desde 0). */
   async function keepPages(file, pages) {
+    return copyToBlob(await openPdf(file), pages);
+  }
+
+  /** Nuevo PDF con esas páginas de un documento ya abierto. */
+  async function copyToBlob(source, pages) {
     const output = await PDFDocument.create();
-    (await output.copyPages(await openPdf(file), pages)).forEach((page) => output.addPage(page));
+    (await output.copyPages(source, pages)).forEach((page) => output.addPage(page));
     if (Caja.dropLostPages(output)) Caja.dropOrphans(output);
     return toBlob(output);
+  }
+
+  // Al copiar páginas se pierde el formulario: lo rellenado se integra para no perderlo.
+  const openToCopy = async (file) => openPdf(await Caja.flattenPdf(file, { fieldsOnly: true }));
+
+  /** Un PDF por cada grupo de páginas (índices desde 0): [{ blob, pages }]. */
+  async function splitPdf(file, groups, onProgress) {
+    const source = await openToCopy(file);
+    const pieces = [];
+    for (const [i, pages] of groups.entries()) {
+      await onProgress(i / groups.length);
+      pieces.push({ blob: await copyToBlob(source, pages), pages });
+    }
+    return pieces;
+  }
+
+  /**
+   * Reparte las páginas en orden, con todas las que quepan en `limit` bytes por archivo.
+   * Una página que sola ya pasa del límite va en su propio archivo.
+   */
+  async function splitPdfBySize(file, limit, onProgress) {
+    const source = await openToCopy(file);
+    const count = source.getPageCount();
+    const pieces = [];
+    let guess = Math.max(1, Math.floor(count * limit / file.size));
+    for (let start = 0; start < count;) {
+      const rest = count - start;
+      let best = null; // El mayor que cabe
+      let tooMany = rest + 1; // El menor que no cabe
+      let size = Math.min(guess, rest);
+      while (tooMany - (best?.pages.length || 0) > 1) {
+        await onProgress(start / count);
+        const pages = Array.from({ length: size }, (_, i) => start + i);
+        const blob = await copyToBlob(source, pages);
+        if (blob.size <= limit) {
+          best = { blob, pages };
+          if (blob.size > limit * 0.92) break; // Casi lleno: no compensa seguir probando
+        } else if (size === 1) {
+          best = { blob, pages };
+          break;
+        } else tooMany = size;
+        const fits = blob.size <= limit ? size : best?.pages.length || 0;
+        size = Math.max(fits + 1, Math.min(tooMany - 1, Math.floor(size * limit / blob.size)));
+      }
+      pieces.push(best);
+      start += best.pages.length;
+      guess = best.pages.length;
+    }
+    return pieces;
   }
 
   /** `items`: [{ file, pages }], con `pages` null si van todas. */
@@ -54,8 +108,7 @@
     const output = await PDFDocument.create();
     for (const [index, { file, pages: chosen }] of items.entries()) {
       await onProgress(index / items.length, file.name);
-      // Al copiar páginas se pierde el formulario: lo rellenado se integra para no perderlo.
-      const source = await openPdf(await Caja.flattenPdf(file, { fieldsOnly: true }));
+      const source = await openToCopy(file);
       const pages = await output.copyPages(source, chosen || source.getPageIndices());
       pages.forEach((page) => output.addPage(page));
     }
@@ -134,5 +187,5 @@
     return { blob: await toBlob(doc), pages: doc.getPageCount() };
   }
 
-  Object.assign(Caja, { FONTS, openPdf, embedImage, inspectPdf, keepPages, mergePdfs, imagesToPdf });
+  Object.assign(Caja, { FONTS, openPdf, embedImage, inspectPdf, keepPages, splitPdf, splitPdfBySize, mergePdfs, imagesToPdf });
 })(window.Caja);

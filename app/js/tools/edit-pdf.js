@@ -209,8 +209,10 @@
     const barDetail = h('p', { class: 'truncate text-sm text-muted tabular-nums' });
     const saveButton = h('button', { type: 'button', class: `${styles.PRIMARY} max-sm:w-full`, onclick: save }, icon('save'), tx('Guardar cambios'));
     const closeButton = (props) => h('button', { type: 'button', class: `${styles.SECONDARY} shrink-0`, onclick: closeFile, ...props }, icon('close'), tx('Quitar archivo'));
+    const printButton = h('button', { type: 'button', class: `${styles.SECONDARY} shrink-0 max-sm:px-3`, title: tx('Imprimir (Ctrl+P)'), onclick: print }, icon('print'), h('span', { class: 'max-sm:sr-only' }, tx('Imprimir')));
     const heading = h('div', { class: 'flex items-center justify-between gap-3 max-sm:flex-wrap' },
       h('div', { class: 'min-w-0 flex-1 max-sm:basis-full', role: 'status' }, barTitle, barDetail),
+      printButton,
       closeButton({ 'data-close': 'arriba' }),
       h('button', { type: 'button', class: `${styles.SECONDARY} shrink-0`, onclick: () => dropzone.input.click() }, tx('Abrir otro')));
     const saveTitle = h('p', { class: 'truncate font-medium', role: 'status' });
@@ -1907,6 +1909,7 @@
       const isCommand = event.ctrlKey || event.metaKey;
       const shortcut = (action) => { event.preventDefault(); action(); };
       if (isCommand && key === 's') return shortcut(save);
+      if (isCommand && key === 'p') return shortcut(print);
       if (event.target.matches('input, textarea, select, [contenteditable]')) return;
       if (isCommand && (key === 'y' || (key === 'z' && event.shiftKey))) return shortcut(redo);
       if (isCommand && key === 'z') return shortcut(undo);
@@ -1942,6 +1945,25 @@
       resizeTimer = setTimeout(() => { if (editingId === null) showPage(current); }, 150);
     }).observe(scroller);
 
+    const build = () => Caja.buildEditedPdf({ pages, files: files(), numbering, running, watermark, numberShift: Caja.numberShift(pages, numbering) });
+
+    /** Imprime el documento como se ve, con los cambios aunque no se hayan guardado. */
+    async function print() {
+      if (busy || !mainFile()) return;
+      stopEditing();
+      refresh();
+      busy = true;
+      notice.show([]);
+      try {
+        await Caja.printPdf(past.length || isUnsaved() ? build : mainFile(), mainFile().name);
+      } catch (error) {
+        notice.show([Caja.errorMessage(error, tx('No se pudo preparar la impresión.'))]);
+      } finally {
+        busy = false;
+        refresh();
+      }
+    }
+
     // --- Guardado -------------------------------------------------------------------
     async function save() {
       if (!isUnsaved() || busy) return;
@@ -1957,7 +1979,7 @@
         saveTitle.textContent = tx('Guardando…');
         await Caja.yieldToUi();
         const saving = stateId;
-        await chosen.write(await Caja.buildEditedPdf({ pages, files: files(), numbering, running, watermark, numberShift: Caja.numberShift(pages, numbering) }));
+        await chosen.write(await build());
         target = chosen.reusable ? chosen : null;
         savedName = chosen.name;
         savedId = saving;

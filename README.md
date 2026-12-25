@@ -17,7 +17,8 @@ El programa de Windows usa WebView2, que ya viene con Windows 11. No está firma
 ## Herramientas
 
 - **Unir PDFs**, con las páginas que elijas de cada uno, e **Imágenes a PDF**
-- **Editar PDF**: cambiar, buscar y reemplazar textos, firmar, sellar, dibujar, censurar datos y organizar páginas
+- **Editar PDF**: cambiar, buscar y reemplazar textos, firmar, sellar, dibujar, censurar datos, organizar páginas e **imprimir**
+- **Dividir PDF** en varios archivos: por páginas, por partes o por peso
 - **Comprimir PDF**, con un peso máximo si lo necesitas
 - **Contraseña de PDF**: ponerla, quitarla si la conoces, o quitar el candado de editar/imprimir a los que se abren sin contraseña
 - **Quitar marca de agua** de tus documentos
@@ -29,7 +30,7 @@ En español e inglés, con tema claro y oscuro.
 
 ## Librerías
 
-pdf-lib, PDF.js, JSZip, docx-preview, heic2any, Tesseract, TensorFlow.js, Real-ESRGAN, Tailwind CSS y Microsoft WebView2. Cada una conserva su propia licencia.
+pdf-lib, PDF.js, JSZip, docx-preview, heic2any, Tesseract, TensorFlow.js, Real-ESRGAN, Tailwind CSS y Microsoft WebView2. Cada una conserva su propia licencia, completa en [`app/vendor/LICENCIAS.txt`](app/vendor/LICENCIAS.txt).
 
 ## Derechos
 

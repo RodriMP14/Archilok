@@ -20,6 +20,7 @@
     return {
       count: doc.numPages,
       note,
+      print: (name) => Caja.printPdf(blob, name),
       async draw(index, width) {
         const page = await doc.getPage(index + 1);
         const natural = page.getViewport({ scale: 1 });
@@ -30,6 +31,24 @@
         return { element: canvas, ratio: natural.width / natural.height };
       },
       close: () => doc.destroy(),
+    };
+  }
+
+  /** Varios PDF que salieron de uno: se enseña la primera página de cada uno. */
+  function readPdfParts(files) {
+    return {
+      count: files.length,
+      note: tx('Se muestra la primera página de cada archivo.'),
+      async draw(index, width) {
+        const reader = await readPdfPages(files[index].file);
+        try {
+          const drawn = await reader.draw(0, width);
+          return { ...drawn, info: `${files[index].name} · ${Caja.plural(reader.count, tx('página'), tx('páginas'))}` };
+        } finally {
+          reader.close();
+        }
+      },
+      close() {},
     };
   }
 
@@ -78,6 +97,10 @@
         await image.decode();
         return { element: image, ratio: image.naturalWidth / image.naturalHeight, info: `${image.naturalWidth} × ${image.naturalHeight} px` };
       },
+      print: async (name) => {
+        for (const item of images) await urlOf(item);
+        await Caja.printImages(images.map((item) => urls.get(item)), name);
+      },
       close: () => urls.forEach((url) => URL.revokeObjectURL(url)),
     };
   }
@@ -87,7 +110,7 @@
   /** `files`: [{ file, kind }], todos del mismo tipo. */
   function openReader(files, isWanted) {
     const [{ file, kind }] = files;
-    if (kind === 'pdf') return readPdfPages(file);
+    if (kind === 'pdf') return files.length > 1 ? readPdfParts(files) : readPdfPages(file);
     if (kind === 'docx') return readWord(file, isWanted);
     if (kind === 'txt') return readText(file);
     if (kind === 'xlsx') return Caja.readBook(file);
@@ -96,7 +119,7 @@
 
   /** Resultado de una herramienta -> lo que entiende el panel. `preview`: otro archivo que enseñar en su lugar. */
   function describeResult({ files, blob, name, preview }) {
-    return (files || [{ blob, name, preview }]).map((entry) => ({ file: entry.preview || entry.blob, kind: extensionOf(entry.name) }));
+    return (files || [{ blob, name, preview }]).map((entry) => ({ file: entry.preview || entry.blob, name: entry.name, kind: extensionOf(entry.name) }));
   }
 
   // --- Panel ---------------------------------------------------------------------
@@ -122,12 +145,25 @@
     const [previous, next] = [arrow('left', tx('Página anterior'), -1), arrow('right', tx('Página siguiente'), 1)];
     const counter = h('span', { class: 'min-w-16 text-center text-sm tabular-nums', 'aria-live': 'polite' });
     const pager = h('div', { class: 'flex items-center' }, previous, counter, next);
-    const enlargeButton = h('button', { type: 'button', class: `${styles.BUTTON} ml-auto h-9 px-3 text-sm text-muted hover:bg-soft hover:text-ink`, onclick: () => enlarge() }, icon('zoomIn', 'size-4'), tx('Ampliar'));
+    const enlargeButton = h('button', { type: 'button', class: `${styles.BUTTON} h-9 px-3 text-sm text-muted hover:bg-soft hover:text-ink`, onclick: () => enlarge() }, icon('zoomIn', 'size-4'), tx('Ampliar'));
+    const printButton = h('button', { type: 'button', class: `${styles.BUTTON} h-9 px-3 text-sm text-muted hover:bg-soft hover:text-ink`, onclick: print }, icon('print', 'size-4'), tx('Imprimir'));
     const note = h('p', { class: 'text-xs text-muted text-pretty' });
     const element = h('aside', { class: 'tarjeta space-y-3 p-4', 'aria-label': tx('Vista previa'), hidden: true },
       h('div', { class: 'flex min-h-9 items-center justify-between gap-3' }, title, tabs),
       stage,
-      h('div', { class: 'flex min-h-9 items-center justify-between gap-2' }, pager, enlargeButton), note);
+      h('div', { class: 'flex min-h-9 flex-wrap items-center gap-x-1 gap-y-2' }, pager, h('div', { class: 'ml-auto flex items-center' }, printButton, enlargeButton)), note);
+
+    async function print() {
+      if (!reader?.print) return;
+      printButton.disabled = true;
+      try {
+        await reader.print(title.textContent);
+      } catch (error) {
+        note.textContent = Caja.errorMessage(error, tx('No se pudo preparar la impresión.'));
+      } finally {
+        printButton.disabled = false;
+      }
+    }
 
     /** Ajusta lo dibujado al hueco, sin deformarlo ni agrandarlo de más. */
     function fit({ element: drawn, ratio }, box) {
@@ -168,6 +204,7 @@
         note.textContent = '';
       }
       enlargeButton.disabled = stage.disabled = !reader;
+      printButton.hidden = !reader?.print;
       pager.hidden = !reader || reader.count < 2;
       if (reader) counter.textContent = tx`${index + 1} de ${reader.count}`;
       previous.disabled = index === 0;
