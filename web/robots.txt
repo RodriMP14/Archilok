@@ -1,0 +1,4 @@
+User-agent: *
+Allow: /
+
+Sitemap: https://archilok.pages.dev/sitemap.xml

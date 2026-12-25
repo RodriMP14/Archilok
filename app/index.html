@@ -9,9 +9,12 @@
 
   <!-- La promesa de privacidad, impuesta por el navegador: la página no puede hacer
        peticiones de red (fetch, XHR, WebSocket, beacon) ni enviar formularios. La única
-       dirección permitida es la lista de versiones, para saber si hay una nueva. -->
+       dirección permitida es la lista de versiones, para saber si hay una nueva.
+       Tampoco ejecuta código que venga dentro de un archivo: solo los programas de Archilok
+       y el fragmento de abajo que elige el tema (su huella; la comprueba pruebas/archivos.js).
+       'unsafe-eval' lo necesitan las librerías de HEIC, lectura de escaneos y mejora de fotos. -->
   <meta http-equiv="Content-Security-Policy"
-        content="connect-src blob: data: https://api.github.com/repos/RodriMP14/Archilok/releases; img-src 'self' blob: data:; form-action 'none'; frame-src 'none'; object-src 'none'; base-uri 'none'">
+        content="default-src 'self'; script-src 'self' 'unsafe-eval' 'sha256-r3bt5JibvV6CGg6dT4sjbTkhna5kKCLd5LYuJGHDSL0='; worker-src 'self' blob:; style-src 'self' 'unsafe-inline'; font-src 'self' blob: data:; connect-src blob: data: https://api.github.com/repos/RodriMP14/Archilok/releases; img-src 'self' blob: data:; form-action 'none'; frame-src 'none'; object-src 'none'; base-uri 'none'">
 
   <link rel="icon" href="icon.svg" type="image/svg+xml">
   <style>.cargando body { visibility: hidden }</style>

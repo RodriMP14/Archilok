@@ -165,6 +165,7 @@
       try {
         await docx.renderAsync(blob, inner.body, inner.head, {
           inWrapper: false, experimental: true, ignoreLastRenderedPageBreak: false, renderComments: false,
+          renderAltChunks: false, // Son páginas web incrustadas: podrían traer código.
         });
       } catch (error) {
         console.error(error);
