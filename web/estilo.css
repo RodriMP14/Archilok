@@ -252,7 +252,7 @@ kbd { padding: .15rem .5rem; border: 1px solid var(--line); border-radius: .4rem
 .sale.uno { opacity: 1; transform: translateX(8.2rem) rotate(8deg); }
 .pausa { padding: .4rem .8rem; border: 0; border-radius: .6rem; background: none; color: var(--muted); font: inherit; font-size: .95rem; cursor: pointer; }
 .pausa:hover { color: var(--ink); text-decoration: underline; }
-.quieta *, .fuera * { animation-play-state: paused !important; }
+.quieta * { animation-play-state: paused !important; }
 
 @media (max-width: 40rem) {
   .cabecera { flex-wrap: wrap; row-gap: .25rem; }
@@ -264,7 +264,7 @@ kbd { padding: .15rem .5rem; border: 1px solid var(--line); border-radius: .4rem
 }
 @media (min-width: 52rem) {
   /* La cabecera acompaña al bajar; en pantallas pequeñas ocuparía demasiado. */
-  .cabecera { position: sticky; top: 0; z-index: 2; width: 100%; padding: .8rem max(1.25rem, (100% - 72rem) / 2); background: var(--page); }
+  .cabecera { position: sticky; top: 0; z-index: 2; padding-block: .8rem; background: var(--page); box-shadow: 0 0 0 100vmax var(--page); clip-path: inset(0 -100vmax); }
   section { scroll-margin-top: 6rem; }
   .grupos, .opciones, .extras ul { grid-template-columns: 1fr 1fr; }
   .pasos ol { grid-template-columns: repeat(3, 1fr); }
@@ -287,17 +287,16 @@ kbd { padding: .15rem .5rem; border: 1px solid var(--line); border-radius: .4rem
   .indice { position: sticky; top: 6rem; flex-direction: column; margin: 0; }
 }
 
-/* Movimiento. Las capturas no se animan al bajar: esconderlas hasta que llegan hacía sentir la página lenta.
-   La clase «anima» la pone pagina.js. */
+/* Movimiento. La clase «anima» la pone pagina.js. */
 @media (prefers-reduced-motion: no-preference) {
   .entra { animation: entra 9s cubic-bezier(.45, 0, .3, 1) infinite both; }
   .sale { animation: sale 9s cubic-bezier(.3, 0, .2, 1) infinite both; }
   .dos { animation-delay: 3s; }
   .tres { animation-delay: 6s; }
   .escena img { animation: traga 3s ease-in-out infinite; }
-  /* Cada pieza en su capa: se mueve sin volver a dibujarse. */
-  .hoja, .escena img { will-change: transform; }
-  .sube { animation: sube .5s cubic-bezier(.2, .8, .2, 1) both; }
+  .sube { animation: sube .9s cubic-bezier(.2, .8, .2, 1) both; }
+  .anima .captura.aparece { opacity: 0; transform: translateY(2.5rem) scale(.97); transition: opacity .6s, transform .8s cubic-bezier(.2, .8, .2, 1); }
+  .anima .captura.visto { opacity: 1; transform: none; }
   /* El candado cae y se cierra al llegar a «Tus archivos se quedan contigo». */
   .anima .candado .cierre { opacity: 0; transform: translateY(-14px); }
   .anima .candado.visto .cierre { opacity: 1; transform: none; transition: opacity .2s .25s, transform .7s .25s cubic-bezier(.3, 1.7, .5, 1); }
@@ -327,7 +326,7 @@ kbd { padding: .15rem .5rem; border: 1px solid var(--line); border-radius: .4rem
   74% { transform: scale(1.07, .95); }
   83% { transform: scale(.97, 1.04); }
 }
-@keyframes sube { from { transform: translateY(1.5rem); } }
+@keyframes sube { from { opacity: 0; transform: translateY(3rem); } }
 @keyframes baja { from { opacity: 0; transform: translateY(-.5rem); } }
 
 @media (prefers-reduced-motion: reduce) {

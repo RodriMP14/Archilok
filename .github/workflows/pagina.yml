@@ -42,7 +42,7 @@ jobs:
           cp logo/archilok-portada.png sitio/portada.png
           sed -i "s/{{VERSION}}/$version/g" sitio/*.html
           # Cada publicación da otra dirección al diseño: así nadie ve la página nueva con el diseño viejo guardado.
-          sed -i -E "s#(estilo\.css|pagina\.js|opiniones\.js|capturas/[a-z0-9-]+\.webp)([\" ])#\1?v=${GITHUB_SHA::7}\2#g" sitio/*.html
+          sed -i -E "s#(estilo\.css|pagina\.js|opiniones\.js|capturas/[a-z-]+\.webp)\"#\1?v=${GITHUB_SHA::7}\"#g" sitio/*.html
           # Al cambiar sw.js, quien ya usó la versión web recibe lo nuevo aunque no cambie el número.
           echo "// $GITHUB_SHA" >> sitio/app/sw.js
 
