@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Opiniones sobre Archilok</title>
   <meta name="description" content="Cuenta qué te parece Archilok, qué falla o qué le falta, y lee lo que opinan los demás.">
-  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; connect-src https://firestore.googleapis.com; form-action 'none'; frame-src 'none'; object-src 'none'; base-uri 'none'">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; form-action 'none'; frame-src 'none'; object-src 'none'; base-uri 'none'">
   <link rel="canonical" href="https://archilok.pages.dev/opiniones">
   <meta name="theme-color" content="#f1f5f4" media="(prefers-color-scheme: light)">
   <meta name="theme-color" content="#0e1716" media="(prefers-color-scheme: dark)">
@@ -33,10 +33,10 @@
   <main id="contenido" class="ancho documento opiniones">
     <div class="titulo">
       <h1>Ayúdanos a mejorar Archilok</h1>
-      <p id="entrada" class="entrada">Disponible próximamente. Aquí podrás contar qué te gusta, qué falla o qué le falta, sin crear una cuenta.</p>
+      <p id="entrada" class="entrada">Cuenta qué te gusta, qué falla o qué le falta. No necesitas una cuenta.</p>
     </div>
 
-    <form id="formulario" class="formulario" hidden>
+    <form id="formulario" class="formulario">
       <fieldset class="estrellas">
         <legend>¿Qué te parece?</legend>
         <div>
@@ -69,7 +69,7 @@
       <p id="estado" class="estado" role="status"></p>
     </form>
 
-    <section id="opiniones" class="lista" aria-labelledby="titulo-lista" hidden>
+    <section id="opiniones" class="lista" aria-labelledby="titulo-lista">
       <h2 id="titulo-lista">Lo que opinan los demás</h2>
       <p id="aviso-lista" class="bajada" role="status">Cargando opiniones…</p>
       <ul id="lista"></ul>
