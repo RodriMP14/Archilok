@@ -13,7 +13,7 @@ const avisoLista = document.getElementById('aviso-lista');
 const recargar = document.getElementById('recargar');
 
 async function pedir(opciones) {
-  const respuesta = await fetch(DIRECCION, { credentials: 'omit', ...opciones });
+  const respuesta = await fetch(DIRECCION, { credentials: 'omit', cache: 'no-store', ...opciones });
   if (!respuesta.ok) throw Object.assign(new Error('Opiniones'), { codigo: respuesta.status });
   return respuesta.json();
 }
