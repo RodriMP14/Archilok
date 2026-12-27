@@ -34,8 +34,30 @@
     };
   }
 
-  /** Varios PDF que salieron de uno: se enseña la primera página de cada uno. */
+  /** Varios PDF que salieron de uno. Si se sabe cuántas páginas tiene cada uno se recorren todas; si no, la primera de cada uno. */
   function readPdfParts(files) {
+    if (files.every(({ pageCount }) => pageCount)) {
+      const sheets = files.flatMap(({ file, name, pageCount }, part) => Array.from({ length: pageCount }, (_, page) => ({ file, name, pageCount, part, page })));
+      return {
+        count: sheets.length,
+        note: '',
+        label: (index) => {
+          const { part, page, pageCount } = sheets[index];
+          const place = tx`Archivo ${part + 1} de ${files.length}`;
+          return pageCount > 1 ? `${place} · ${tx`página ${page + 1} de ${pageCount}`}` : place;
+        },
+        async draw(index, width) {
+          const { file, name, page } = sheets[index];
+          const reader = await readPdfPages(file);
+          try {
+            return { ...await reader.draw(page, width), info: name };
+          } finally {
+            reader.close();
+          }
+        },
+        close() {},
+      };
+    }
     return {
       count: files.length,
       note: tx('Se muestra la primera página de cada archivo.'),
@@ -118,8 +140,8 @@
   }
 
   /** Resultado de una herramienta -> lo que entiende el panel. `preview`: otro archivo que enseñar en su lugar. */
-  function describeResult({ files, blob, name, preview }) {
-    return (files || [{ blob, name, preview }]).map((entry) => ({ file: entry.preview || entry.blob, name: entry.name, kind: extensionOf(entry.name) }));
+  function describeResult({ files, blob, name, preview }) { // `pageCount` solo lo dan las que cortan un PDF
+    return (files || [{ blob, name, preview }]).map((entry) => ({ file: entry.preview || entry.blob, name: entry.name, kind: extensionOf(entry.name), pageCount: entry.pageCount }));
   }
 
   // --- Panel ---------------------------------------------------------------------
@@ -152,6 +174,8 @@
       h('div', { class: 'flex min-h-9 items-center justify-between gap-3' }, title, tabs),
       stage,
       h('div', { class: 'flex min-h-9 flex-wrap items-center gap-x-1 gap-y-2' }, pager, h('div', { class: 'ml-auto flex items-center' }, printButton, enlargeButton)), note);
+
+    const labelOf = (source) => source.label?.(index) ?? tx`${index + 1} de ${source.count}`;
 
     async function print() {
       if (!reader?.print) return;
@@ -206,7 +230,7 @@
       enlargeButton.disabled = stage.disabled = !reader;
       printButton.hidden = !reader?.print;
       pager.hidden = !reader || reader.count < 2;
-      if (reader) counter.textContent = tx`${index + 1} de ${reader.count}`;
+      if (reader) counter.textContent = labelOf(reader);
       previous.disabled = index === 0;
       next.disabled = !reader || index === reader.count - 1;
     }
@@ -229,6 +253,13 @@
       if (views[chosen].files[0].file === shown) return;
       shown = views[chosen].files[0].file;
       closeReader();
+      paint();
+    }
+
+    /** Abre la última vista (el resultado) por una página. */
+    function openLast(page) {
+      index = page;
+      choose(views.length - 1);
       paint();
     }
 
@@ -305,7 +336,7 @@
         }
         drawn.element.classList.add('mx-auto', 'block', 'shadow-md');
         Caja.swapContent(area, drawn.element);
-        label.textContent = tx`${index + 1} de ${source.count}`;
+        label.textContent = labelOf(source);
         back.disabled = index === 0;
         forward.disabled = index === source.count - 1;
         out.disabled = zoom === 0;
@@ -340,7 +371,7 @@
       timer = setTimeout(paint, 80);
     }).observe(stage);
 
-    return { element, show };
+    return { element, show, openLast };
   }
 
   /** Miniatura de la primera página, para la lista. */

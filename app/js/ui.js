@@ -233,6 +233,15 @@
       render();
     }
 
+    /** Abre el resultado de un archivo por una de sus páginas. */
+    function showResult(item, page) {
+      if (progressVisible) return;
+      selectedId = item.id;
+      render();
+      preview.openLast(page);
+      if (!isWide.matches) preview.element.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+    }
+
     function discard(item) {
       if (item.thumbUrl) URL.revokeObjectURL(item.thumbUrl);
     }
@@ -323,13 +332,14 @@
         ? tx('Leyendo…')
         : [Caja.FORMATS[item.kind].label, formatBytes(size), item.detail].filter(Boolean).join(' · ');
 
+      const below = item.state === 'ready' && config.renderBelow?.(item);
       const row = h('li', {
         'data-selected': item.id === selectedId && items.length > 1,
         onclick: (event) => { if (event.target.closest('button')) return;
           selectItem(item);
           if (!isWide.matches) preview.element.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
         },
-        class: 'relative flex items-center gap-3 px-3 py-3 transition-colors data-selected:bg-soft data-[drop=after]:shadow-[inset_0_-3px_var(--accent)] data-[drop=before]:shadow-[inset_0_3px_var(--accent)] sm:px-4',
+        class: 'relative flex flex-wrap items-center gap-3 px-3 py-3 transition-colors data-selected:bg-soft data-[drop=after]:shadow-[inset_0_-3px_var(--accent)] data-[drop=before]:shadow-[inset_0_3px_var(--accent)] sm:px-4',
       },
         config.sortable && h('span', { class: 'flex shrink-0 cursor-grab items-center text-muted max-sm:hidden' },
           icon('grip'), h('span', { class: 'w-6 text-center text-sm tabular-nums' }, String(index + 1))),
@@ -347,10 +357,12 @@
           item.state === 'ready' && config.renderResult?.(item)),
         h('div', { class: 'flex shrink-0 items-center' },
           item.state === 'ready' && items.length > 1 && action('view', 'eye', tx('Ver'), () => { selectItem(item); preview.element.scrollIntoView({ block: 'nearest', behavior: 'smooth' }); }, false, 'max-sm:hidden'),
-          item.result && action('save', 'save', tx('Guardar'), () => saveResults(workspace, item.result.files || [item.result], `${Caja.baseName(name)}.zip`)),
+          // Con un solo archivo y sus partes a la vista, ya lo hace el botón grande.
+          item.result && !(below && items.length === 1) && action('save', 'save', tx('Guardar'), () => saveResults(workspace, item.result.files || [item.result], `${Caja.baseName(name)}.zip`)),
           config.sortable && action('up', 'up', tx('Subir'), () => move(item, index - 1), index === 0),
           config.sortable && action('down', 'down', tx('Bajar'), () => move(item, index + 1), index === items.length - 1),
-          action('remove', 'close', tx('Quitar'), () => remove(item))));
+          action('remove', 'close', tx('Quitar'), () => remove(item))),
+        below && h('div', { class: 'w-full min-w-0 border-t border-line pt-3' }, below));
 
       if (config.sortable && items.length > 1) makeDraggable(row, item);
       return row;
@@ -447,13 +459,13 @@
       dropzone.setDragging(active && !locked);
     }
 
-    const workspace = { element, items, ready, isReading, addFiles, render, run, setDragging, setSaved };
+    const workspace = { element, items, ready, isReading, addFiles, render, run, setDragging, setSaved, showResult };
     render();
     return workspace;
   }
 
   /** Guarda los resultados donde se elija: suelto si hay uno, en ZIP si hay varios. */
-  async function saveResults(workspace, results, zipName) {
+  async function saveResults(workspace, results, zipName = '') {
     const isSingle = results.length === 1;
     const target = await Caja.chooseTarget(isSingle ? results[0].name : zipName);
     if (!target) return;
@@ -473,10 +485,12 @@
    *   action()              { label, icon, title?, disabled? } del botón principal; `title` dice qué falta
    *   process(item, report) devuelve { blob, name, text } o { files, text }
    *   zipName, canCancel
+   *   renderBelow(archivo)  algo más ancho debajo de su fila
+   *   describeDone(files)   { title, detail, label } de la barra al terminar
    *   resultPicker          como `pagePicker`, pero sobre el PDF ya creado. Pide que
    *                         `process` devuelva también { pageCount, describe(páginas, blob) }
    */
-  function createBatchTool({ action, process, zipName, canCancel, resultPicker, ...config }) {
+  function createBatchTool({ action, process, zipName, canCancel, resultPicker, describeDone, ...config }) {
     let finished = false;
 
     async function pickResultPages({ file, result }) {
@@ -534,7 +548,7 @@
       ...config,
       onChange: invalidate,
       renderResult: ({ result, ...item }) => result && h('div', {},
-        h('p', { class: 'text-sm text-accent tabular-nums' }, result.text),
+        result.text && h('p', { class: 'text-sm text-accent tabular-nums' }, result.text),
         resultPicker && result.pageCount > 1 && h('div', { class: 'mt-1.5 flex' },
           Caja.pagesButton({ count: result.pageCount, pages: result.pages, 'data-key': `pages-${item.id}`, onclick: () => pickResultPages({ result, ...item }) })),
         config.renderExtra?.({ result, ...item })),
@@ -544,11 +558,12 @@
         if (finished && done.length) {
           const failed = items.length - done.length;
           const files = outputs(done);
+          const own = describeDone?.(files);
           return {
-            title: plural(done.length, `${config.noun[0]} ${config.done[0]}`, `${config.noun[1]} ${config.done[1]}`),
-            detail: failed ? tx`${plural(failed, tx('falló'), tx('fallaron'))}; revisa la lista` : '',
+            title: own?.title || plural(done.length, `${config.noun[0]} ${config.done[0]}`, `${config.noun[1]} ${config.done[1]}`),
+            detail: failed ? tx`${plural(failed, tx('falló'), tx('fallaron'))}; revisa la lista` : own?.detail || '',
             button: {
-              label: tx('Guardar cambios'), icon: 'save',
+              label: own?.label || tx('Guardar cambios'), icon: 'save',
               onClick: () => saveResults(workspace, files, zipName),
             },
           };
