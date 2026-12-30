@@ -142,6 +142,13 @@ h1 { max-width: 17ch; font-size: clamp(2.3rem, 1.2rem + 4.8vw, 4.5rem); letter-s
 /* Detalles con captura */
 .detalle { display: grid; gap: 2rem clamp(2rem, 5vw, 4rem); align-items: center; padding-bottom: clamp(4rem, 9vw, 7rem); }
 .detalle p { max-width: 34rem; margin-top: 1rem; color: var(--muted); }
+.insignia { display: inline-grid; margin-bottom: 1.25rem; padding: .8rem; border-radius: 1rem; background: var(--tono-suave); color: var(--tono); }
+.insignia svg { width: 2rem; height: 2rem; }
+.tareas h3 { margin-top: 0; color: var(--tono); }
+.tareas p { margin-bottom: 0; }
+.estrecha { width: min(27.5rem, 100%); margin-inline: auto; }
+.preguntas { padding-top: 0; }
+.preguntas details:first-of-type { margin-top: 2.5rem; }
 .enlace { font-weight: 600; }
 
 /* Privacidad: verde del icono, igual en claro y en oscuro */
