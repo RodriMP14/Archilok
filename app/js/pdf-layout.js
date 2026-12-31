@@ -152,7 +152,7 @@
         last.text += (needsSpace ? ' ' : '') + piece.text;
       } else {
         if (needsSpace) last.text += ' ';
-        current.runs.push({ text: piece.text, font: piece.font, size: piece.size });
+        current.runs.push({ text: piece.text, font: piece.font, size: piece.size, ...(piece.font.leader && { x: piece.x, right: piece.right }) });
       }
       current.right = Math.max(current.right, piece.right);
       if (piece.size > current.size) Object.assign(current, { size: piece.size, baseline: piece.baseline });
@@ -420,7 +420,9 @@
         && line.x < previous.x + line.size // Sin sangría de párrafo nuevo
         // Renglones alineados a la derecha: cada uno empieza donde le toca.
         && !(line.x - bounds.x > width * 0.4 && Math.abs(line.x - previous.x) > 1)
-        && !BULLET.test(textOf(line));
+        && !BULLET.test(textOf(line))
+        // Un relleno de guiones cierra su párrafo.
+        && !previous.runs.at(-1).font.leader && !line.runs[0].font.leader;
       if (continues) current.lines.push(line);
       else {
         current = { type: 'paragraph', top: line.baseline - line.size, lines: [line] };
@@ -436,6 +438,7 @@
       paragraph.firstIndent = lines[0].x - paragraph.indent;
       paragraph.align = alignment(lines, bounds, width);
       paragraph.runs = joinLines(lines);
+      paragraph.right = bounds.right;
       paragraph.lineHeight = lines.length > 1
         ? (lines.at(-1).baseline - lines[0].baseline) / (lines.length - 1)
         : lines[0].size * 1.2;
@@ -727,23 +730,63 @@
     return spread('"Times New Roman", Times, serif') < spread('Arial, Helvetica, sans-serif') ? 'Times New Roman' : 'Arial';
   }
 
+  /** En un texto corrido, un renglón solo es de otro tamaño si también es más ancho: la altura engaña con manchas o subrayados. */
+  function evenSizes(lines, sizes, family) {
+    const common = [...sizes].sort((a, b) => a - b)[sizes.length >> 1];
+    const ratios = lines.map(({ words }) => {
+      const read = words.filter(({ text, leader }) => !leader && /[\p{L}\p{N}]/u.test(text));
+      const natural = read.reduce((sum, { text, bold }) => {
+        measure.font = `${bold ? 'bold ' : ''}100px "${family}"`;
+        return sum + measure.measureText(text).width;
+      }, 0);
+      return natural ? read.reduce((sum, { bbox }) => sum + bbox.x1 - bbox.x0, 0) / natural : 0;
+    });
+    const usual = ratios.filter(Boolean).sort((a, b) => a - b)[ratios.filter(Boolean).length >> 1];
+    lines.forEach(({ words }, i) => {
+      if (words.some(({ leader }) => leader) || Math.abs(ratios[i] / usual - 1) < 0.25) sizes[i] = common;
+    });
+  }
+
+  /** Una hoja copiada de lado queda con los márgenes inclinados: se ponen a plomo. */
+  function straightenMargin(lines) {
+    const starts = lines.map((pieces) => ({ x: Math.min(...pieces.map((piece) => piece.x)), y: pieces[0].baseline, right: Math.max(...pieces.map((piece) => piece.right)) }));
+    const width = Math.max(...starts.map(({ right }) => right)) - Math.min(...starts.map(({ x }) => x));
+    const long = starts.filter(({ x, right }) => right - x > width * 0.7);
+    if (long.length < 10) return;
+    const slopes = long.flatMap((a, i) => long.slice(i + 1).filter((b) => Math.abs(b.y - a.y) > 60).map((b) => (b.x - a.x) / (b.y - a.y))).sort((a, b) => a - b);
+    const slope = slopes[slopes.length >> 1] || 0;
+    if (Math.abs(slope) > 0.06) return; // No es una inclinación: el texto cambia de forma
+    const offsets = long.map(({ x, y }) => x - slope * y).sort((a, b) => a - b);
+    const start = offsets[offsets.length >> 1];
+    const left = start + slope * long[long.length >> 1].y;
+    for (const pieces of lines) {
+      const move = left - start - slope * pieces[0].baseline;
+      const first = Math.min(...pieces.map(({ x }) => x)) + move;
+      for (const piece of pieces) { piece.x += move; piece.right += move; }
+      // Lo que empieza casi en el margen empieza en el margen.
+      if (Math.abs(first - left) < 5) for (const piece of pieces) if (piece.x === first) piece.x = left;
+    }
+  }
+
   /** Palabras reconocidas -> los mismos trozos de línea que da un PDF con texto. */
-  function toPieces(lines, scale, pitch = 0) {
+  function toPieces(lines, scale, { pitch = 0, isProse = false } = {}) {
     // En la máquina de escribir, el ancho de la letra dice su tamaño exacto.
     const sizes = pitch ? lines.map(() => pitch / 0.6) : lineSizes(lines);
     const family = pitch ? 'Courier New' : guessFamily(lines);
+    if (isProse && !pitch) evenSizes(lines, sizes, family);
     const [regular, heavy, regularDoubt, heavyDoubt] = [[false], [true], [false, true], [true, true]].map((kind) => scanFont(family, ...kind));
+    const leaderFont = { ...regular, leader: true };
     return lines.map(({ words, baseline }, i) => {
       const size = Math.max(4, Math.round(sizes[i] / scale * 2) / 2);
       const slope = (baseline.y1 - baseline.y0) / ((baseline.x1 - baseline.x0) || 1);
-      return words.filter(({ text }) => !/^[|_—–~]+$/.test(text)).map(({ text, bbox, bold, confidence }, n) => {
+      return words.filter(({ text }) => !/^[|_—–~]+$/.test(text)).map(({ text, bbox, bold, confidence, leader }, n) => {
         // Una viñeta es un punto pequeño que se confunde con una letra o un símbolo.
         const isBullet = n === 0 && words.length > 1 && /^([a-z]|[^\p{L}\p{N}(¿¡"“]{1,2}|\*e)$/u.test(text)
           && bbox.y1 - bbox.y0 < sizes[i] * 0.45 && words[1].bbox.x0 - bbox.x1 > sizes[i] * 0.3;
         const needsReview = !isBullet && /[\p{L}\p{N}]/u.test(text) && confidence < (/\p{N}/u.test(text) ? DOUBTFUL_NUMBER : DOUBTFUL);
         return {
           text: isBullet ? '•' : text, x: bbox.x0 / scale, right: bbox.x1 / scale, size,
-          font: needsReview ? (bold ? heavyDoubt : regularDoubt) : (bold ? heavy : regular),
+          font: leader ? leaderFont : needsReview ? (bold ? heavyDoubt : regularDoubt) : (bold ? heavy : regular),
           baseline: (baseline.y0 + slope * (words[0].bbox.x0 - baseline.x0)) / scale,
         };
       });
@@ -1073,13 +1116,16 @@
     const withoutPictures = (lines) => lines
       .map((line) => ({ ...line, words: line.words.filter((word) => !pictures.some((box) => isIn(box, ...middle(word)))) }))
       .filter(({ words }) => words.length);
-    const recognized = withoutPictures(found.lines);
+    // En una hoja de cálculo, el relleno de guiones uniría el concepto con su importe.
+    const read = asSheet ? found.lines.map((line) => ({ ...line, words: line.words.filter(({ leader }) => !leader) })) : found.lines;
+    const recognized = withoutPictures(read);
     if (recognized.flatMap(({ words }) => words).reduce((sum, { text }) => sum + text.length, 0) < 3) {
       Caja.freeCanvases(canvas);
       return null;
     }
 
-    let lines = toPieces(recognized, scale, found.isProse ? found.pitch : 0);
+    let lines = toPieces(recognized, scale, { pitch: found.isProse ? found.pitch : 0, isProse: found.isProse });
+    if (found.isProse && !asSheet && !findGrids(horizontal, vertical).length) straightenMargin(lines);
     const tables = [];
     const used = new Set();
     for (const grid of findGrids(horizontal, vertical)) {

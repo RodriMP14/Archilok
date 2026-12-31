@@ -40,13 +40,15 @@
 
     /** Inclinación de las líneas de texto, en radianes. */
     function measureSkew(image) {
+      api.SetVariable('tessedit_pageseg_mode', '3'); // Pudo quedar el de leer un solo renglón
       setImage(image);
       api.FindLines();
       return api.GetGradient();
     }
 
-    function recognize(image, isBlock) {
-      api.SetVariable('tessedit_pageseg_mode', isBlock ? '6' : '3'); // 6: un solo bloque de renglones; 3: automática
+    /** `mode`: 3, distribución automática; 6, un solo bloque de renglones; 7, un solo renglón. */
+    function recognize(image, mode) {
+      api.SetVariable('tessedit_pageseg_mode', mode);
       setImage(image);
       api.Recognize(null);
       return { confidence: api.MeanTextConf(), blocks: JSON.parse(api.GetJSONText()).blocks || [] };
@@ -55,7 +57,7 @@
       try {
         if (data.wasm) await load(data);
         if (data.skewOf) postMessage({ result: measureSkew(data.skewOf) });
-        else postMessage({ result: data.image ? recognize(data.image, data.isBlock) : true });
+        else postMessage({ result: data.image ? recognize(data.image, data.mode) : true });
       } catch (error) {
         postMessage({ error: String(error?.message || error) });
       }
@@ -178,6 +180,7 @@
     context.translate(copy.width / 2, copy.height / 2);
     context.rotate(angle);
     context.drawImage(canvas, -canvas.width / 2, -canvas.height / 2);
+    context.resetTransform(); // Lo que se borre después va en las medidas de la hoja
     return copy;
   }
 
@@ -366,6 +369,124 @@
     return { clean, width, height, ink, horizontal, vertical, faint, pictures: findPictures(page) };
   }
 
+  /**
+   * Relleno de guiones («- - - -») de las escrituras: rayitas iguales, seguidas y a la misma
+   * distancia. Leído como texto salen palabras inventadas («heme meme»). Devuelve
+   * [{ x0, x1, y0, y1 }]: de dónde a dónde va cada tira (y0 a la izquierda, y1 a la derecha).
+   */
+  function findLeaders(page) {
+    const { blobs } = findBlobs(page);
+    const specks = blobs.filter((blob) => blob && Math.max(blob.x1 - blob.x0, blob.y1 - blob.y0) <= SPECK).length;
+    const minimum = specks > 1500 ? 10 : 5; // Entre muchas motas, unas pocas pueden alinearse por azar
+    const middleY = ({ y0, y1 }) => (y0 + y1) / 2;
+    /** Un subrayado gastado también son rayitas, pero lleva letras encima. */
+    const isUnderline = (run) => {
+      let [count, total] = [0, 0];
+      const [first, last] = [run[0], run.at(-1)];
+      for (let x = first.x0; x < last.x1; x += 2) {
+        const y = Math.round(middleY(first) + (middleY(last) - middleY(first)) * (x - first.x0) / (last.x1 - first.x0));
+        for (let up = 8; up <= 18; up += 2) { total += 1; count += page.ink[(y - up) * page.width + x] || 0; }
+      }
+      return count > total * 0.06;
+    };
+    const dashes = blobs.filter((blob) => {
+      if (!blob) return false;
+      const [across, down] = [blob.x1 - blob.x0, blob.y1 - blob.y0];
+      return across >= 6 && across <= 36 && down <= 12 && across >= down * 1.3;
+    }).sort((a, b) => a.x0 - b.x0);
+    const used = new Set();
+    const leaders = [];
+    dashes.forEach((first, start) => {
+      if (used.has(first)) return;
+      const run = [first];
+      let step = 0;
+      for (let i = start + 1; i < dashes.length; i += 1) {
+        const last = run.at(-1);
+        const dash = dashes[i];
+        const distance = dash.x0 - last.x0;
+        if (distance > (step ? step * 2.4 : 70)) break; // Puede faltar una
+        if (used.has(dash) || dash.x0 - last.x1 < 3 || Math.abs(middleY(dash) - middleY(last)) > 5) continue;
+        if (Math.abs((dash.x1 - dash.x0) - (last.x1 - last.x0)) > 12) continue;
+        run.push(dash);
+        step = medianOf(run.slice(1).map(({ x0 }, n) => x0 - run[n].x0));
+      }
+      const steps = run.slice(1).map(({ x0 }, n) => x0 - run[n].x0);
+      if (run.length < minimum || steps.filter((value) => Math.abs(value / step - 1) < 0.3).length < steps.length * 0.75 || isUnderline(run)) return;
+      run.forEach((dash) => used.add(dash));
+      leaders.push({ x0: first.x0, x1: run.at(-1).x1, y0: middleY(first), y1: middleY(run.at(-1)), step, dashes: run });
+    });
+    // Una mota o un doblez puede partir la tira en dos.
+    return leaders.sort((a, b) => a.x0 - b.x0).reduce((joined, leader) => {
+      const before = joined.find((other) => leader.x0 > other.x0 && leader.x0 - other.x1 < leader.step * 5 && Math.abs(leader.y0 - other.y1) < 8);
+      if (before) Object.assign(before, { x1: Math.max(before.x1, leader.x1), y1: leader.y1, dashes: [...before.dashes, ...leader.dashes] });
+      else joined.push(leader);
+      return joined;
+    }, []);
+  }
+
+  /** Quita las tiras de guiones de la copia limpia y de la tinta. */
+  function eraseLeaders(clean, { ink, width, height }, leaders) {
+    const context = clean.getContext('2d');
+    context.fillStyle = '#fff';
+    for (const { x0, y0, x1, y1 } of leaders.flatMap(({ dashes }) => dashes)) {
+      context.fillRect(x0 - 3, y0 - 3, x1 - x0 + 6, y1 - y0 + 6);
+      for (let y = Math.max(0, y0 - 2); y < Math.min(height, y1 + 2); y += 1) ink.fill(0, y * width + Math.max(0, x0 - 2), y * width + Math.min(width, x1 + 2));
+    }
+  }
+
+  /** Descarta lo que se leyó encima de las tiras de guiones. */
+  function cutLeaders(lines, leaders) {
+    if (!leaders.length) return lines;
+    const isDash = ({ bbox }) => {
+      const [x, y] = [(bbox.x0 + bbox.x1) / 2, (bbox.y0 + bbox.y1) / 2];
+      return leaders.some(({ x0, x1, y0, y1 }) => x > x0 - 6 && x < x1 + 6 && Math.abs(y0 + (y1 - y0) * (x - x0) / (x1 - x0) - y) < 22);
+    };
+    return lines.map((line) => ({
+      ...line,
+      words: line.words.flatMap((word) => {
+        const symbols = word.symbols?.length ? word.symbols : [word];
+        const kept = symbols.filter((symbol) => !isDash(symbol));
+        if (kept.length === symbols.length) return [word];
+        if (!kept.some(({ text }) => /[\p{L}\p{N}.,:;]/u.test(text))) return [];
+        const bbox = kept.map((symbol) => symbol.bbox).reduce(joinBoxes);
+        return [{ ...word, symbols: kept, text: kept.map(({ text }) => text).join(''), bbox, confidence: Math.min(word.confidence, 70) }];
+      }),
+    })).filter(({ words }) => words.length);
+  }
+
+  /** Pone cada tira de guiones en su renglón, como una sola palabra marcada con `leader`. */
+  function addLeaders(lines, leaders) {
+    const rows = lines.map((line) => ({ line, height: medianOf(line.words.map(({ bbox }) => bbox.y1 - bbox.y0)) }));
+    const baseAt = ({ baseline }, x) => baseline.y0 + (baseline.y1 - baseline.y0) / ((baseline.x1 - baseline.x0) || 1) * (x - baseline.x0);
+    const added = [];
+    for (const { x0, x1, y0, y1 } of leaders) {
+      const word = { text: '- - -', confidence: 100, symbols: [], leader: true, bbox: { x0, x1, y0: Math.min(y0, y1) - 4, y1: Math.max(y0, y1) + 4 } };
+      const away = ({ line, height }) => {
+        const [left, right] = [Math.min(...line.words.map(({ bbox }) => bbox.x0)), Math.max(...line.words.map(({ bbox }) => bbox.x1))];
+        // Se compara junto al texto: lejos de él, la inclinación del renglón engaña.
+        const isAfter = x0 + x1 > left + right;
+        const x = isAfter ? Math.max(x0, Math.min(x1, right)) : Math.min(x1, Math.max(x0, left));
+        const up = (baseAt(line, x) - (isAfter ? y0 : y1)) / height;
+        return up > -0.3 && up < 1 ? Math.abs(up - 0.35) : Infinity;
+      };
+      const best = rows.reduce((least, row) => (away(row) < away(least) ? row : least), rows[0]);
+      if (best && away(best) < Infinity) {
+        // Lo que se leyó con dudas encima de la tira son restos de guiones.
+        best.line.words = best.line.words.filter(({ bbox, confidence, leader }) => leader || confidence >= 60 || bbox.x0 + bbox.x1 < x0 * 2 || bbox.x0 + bbox.x1 > x1 * 2);
+        best.line.words.push(word);
+      } else added.push({ words: [word], bbox: word.bbox, baseline: { x0, x1, y0: y0 + 8, y1: y1 + 8 } });
+    }
+    for (const { line } of rows) {
+      line.words.sort((a, b) => a.bbox.x0 - b.bbox.x0);
+      line.words.forEach((word, i) => {
+        // Los guiones cierran la frase: lo de antes es un punto, y un guion pegado es del relleno.
+        if (line.words[i + 1]?.leader) word.text = word.text.replace(/,(-?)$/, '.$1');
+        if (line.words[i - 1]?.leader) word.text = word.text.replace(/^-+(?=\p{L})/u, '');
+      });
+    }
+    return [...lines, ...added];
+  }
+
   const SPECK = 8; // Píxeles a 300 ppp: más pequeño que un punto o una tilde
 
   /** Fotocopia sucia: hay más motas que letras. Las borra de `clean` y suaviza los trazos rotos. */
@@ -482,8 +603,10 @@
 
     const isPageEdge = ({ x0, y0, x1, y1 }) => (x0 < 8 || y0 < 8 || x1 > width - 8 || y1 > height - 8) && (x1 - x0 < width * 0.03 || y1 - y0 < height * 0.03);
     const isThin = ({ x0, y0, x1, y1 }) => Math.min(x1 - x0, y1 - y0) < 14 && Math.max(x1 - x0, y1 - y0) > letter * 2;
+    // En un texto corrido, lo que se lee como palabra no es parte de un dibujo, aunque se lea con dudas.
+    const read = column ? words.filter(({ text, confidence }) => confidence >= 40 && /[\p{L}\p{N}]{2}/u.test(text)) : good;
     const loose = blobs.slice(1).filter((blob) => Math.max(blob.x1 - blob.x0, blob.y1 - blob.y0) >= 6 && !isPageEdge(blob) && !isThin(blob)
-      && !good.some(({ bbox }) => contains(bbox, blob, 4 + (bbox.y1 - bbox.y0) * 0.15)));
+      && !read.some(({ bbox }) => contains(bbox, blob, 4 + (bbox.y1 - bbox.y0) * 0.15)));
     const isTable = ({ x0, y0, x1, y1, density }) => density < 0.15
       && vertical.filter((v) => v.position > x0 - 9 && v.position < x1 + 9 && v.from < y1 && v.to > y0).length > 2
       && horizontal.filter((h) => h.position > y0 - 9 && h.position < y1 + 9 && h.from < x1 && h.to > x0).length > 1;
@@ -743,14 +866,26 @@
   }
 
   /** Separa palabras que Tesseract pega aunque haya un espacio entre ellas. */
-  function splitWord(word) {
+  function splitWord(word, { ink, width }) {
     const { symbols, bbox } = word;
     if (!symbols || symbols.length < 5) return [word];
     const limit = (bbox.y1 - bbox.y0) * 0.27;
+    /** El hueco se mide en la hoja: los recuadros de cada letra que da Tesseract son aproximados. */
+    const blankBetween = (before, after) => {
+      let [widest, run] = [0, 0];
+      for (let x = Math.round(middleOf(before)); x <= middleOf(after); x += 1) {
+        let isEmpty = true;
+        for (let y = bbox.y0; y < bbox.y1 && isEmpty; y += 1) if (ink[y * width + x]) isEmpty = false;
+        run = isEmpty ? run + 1 : 0;
+        widest = Math.max(widest, run);
+      }
+      return widest;
+    };
     const parts = [[]];
     symbols.forEach((symbol, i) => {
       const isLetter = (other) => /\p{L}/u.test(other?.text);
-      if (i && isLetter(symbol) && isLetter(symbols[i - 1]) && symbol.bbox.x0 - symbols[i - 1].bbox.x1 > limit) parts.push([]);
+      if (i && isLetter(symbol) && isLetter(symbols[i - 1]) && symbol.bbox.x0 - symbols[i - 1].bbox.x1 > limit
+        && blankBetween(symbols[i - 1], symbol) > limit) parts.push([]);
       parts.at(-1).push(symbol);
     });
     // Muchos huecos: es un título con las letras separadas, no varias palabras.
@@ -759,6 +894,103 @@
       ...word, symbols: part, text: part.map(({ text }) => text).join(''),
       bbox: { ...bbox, x0: part[0].bbox.x0, x1: part.at(-1).bbox.x1 },
     }));
+  }
+
+  const DOUBTFUL = 75;
+  const MAX_REREADS = 60;
+  const UNSURE = 50;
+  const lettersIn = (words) => words.reduce((sum, { text }) => sum + text.length, 0);
+
+  const sureness = (some) => some.reduce((sum, { text, confidence }) => sum + text.length * confidence, 0) / Math.max(1, some.reduce((sum, { text }) => sum + text.length, 0));
+
+  /** Lee un trozo de renglón, ampliado. Devuelve sus palabras con las medidas de la hoja. */
+  async function readPiece(worker, clean, { x0, y0, x1, y1 }, height, onProgress) {
+    const scale = Math.max(1, Math.min(2.5, 48 / height));
+    const border = 24;
+    const crop = document.createElement('canvas');
+    crop.width = Math.round((x1 - x0) * scale) + border * 2;
+    crop.height = Math.round((y1 - y0) * scale) + border * 2;
+    const context = crop.getContext('2d');
+    context.fillStyle = '#fff';
+    context.fillRect(0, 0, crop.width, crop.height);
+    context.imageSmoothingQuality = 'high';
+    context.drawImage(clean, x0, y0, x1 - x0, y1 - y0, border, border, (x1 - x0) * scale, (y1 - y0) * scale);
+    const result = await ask(worker, { image: await toPng(crop), mode: '7' }, onProgress);
+    crop.width = 0;
+    const back = (item) => ({
+      ...item,
+      bbox: {
+        x0: Math.round((item.bbox.x0 - border) / scale + x0), x1: Math.round((item.bbox.x1 - border) / scale + x0),
+        y0: Math.round((item.bbox.y0 - border) / scale + y0), y1: Math.round((item.bbox.y1 - border) / scale + y0),
+      },
+    });
+    return linesOf(result).flatMap(({ words }) => words).filter(({ text }) => text.trim())
+      .map((word) => ({ ...back(word), symbols: (word.symbols || []).map(back) }));
+  }
+
+  /** Renglones que se saltó: filas de manchas del tamaño de una letra donde no se leyó nada. */
+  async function readMissed(worker, clean, page, lines, onProgress) {
+    const words = lines.flatMap((line) => line.words).filter(({ confidence }) => confidence >= 40);
+    const letter = medianOf(words.map(({ bbox }) => bbox.y1 - bbox.y0));
+    if (words.length < 20) return [];
+    const loose = findBlobs(page).blobs.slice(1).filter((blob) => {
+      const [across, down] = [blob.x1 - blob.x0, blob.y1 - blob.y0];
+      return down > letter * 0.5 && down < letter * 2.2 && across > letter * 0.1 && across < letter * 4
+        && !words.some(({ bbox }) => areNear(bbox, blob, 0));
+    }).sort((a, b) => a.x0 - b.x0);
+    const rows = [];
+    for (const blob of loose) {
+      const row = rows.find(({ last }) => blob.x0 - last.x1 < letter * 1.6 && Math.abs(blob.y1 - last.y1) < letter * 0.4);
+      if (row) { row.count += 1; row.last = blob; row.box = joinBoxes(row.box, blob); } else rows.push({ count: 1, last: blob, box: joinBoxes(blob, blob) });
+    }
+    const missed = [];
+    for (const { box, count } of rows.filter((row) => row.count >= 8 && row.box.x1 - row.box.x0 > letter * 6).slice(0, 20)) {
+      const area = { x0: Math.max(0, box.x0 - 8), x1: Math.min(clean.width, box.x1 + 8), y0: Math.max(0, box.y0 - 4), y1: Math.min(clean.height, box.y1 + 4) };
+      const found = await readPiece(worker, clean, area, box.y1 - box.y0, onProgress);
+      if (sureness(found) < 70 || found.reduce((sum, { text }) => sum + text.length, 0) < count * 0.5) continue;
+      const base = medianOf(found.map(({ text, bbox }) => bbox.y1 - (/[gjpqyçQ,;]/.test(text) ? (bbox.y1 - bbox.y0) * 0.2 : 0)));
+      missed.push({ words: found, bbox: box, baseline: { x0: box.x0, x1: box.x1, y0: base, y1: base } });
+    }
+    return missed;
+  }
+
+  /** Vuelve a leer, solas y más grandes, las palabras dudosas. Se queda con lo que se lea más claro. */
+  async function reread(worker, clean, lines, onProgress) {
+    const isDoubtful = ({ text, confidence }) => /[\p{L}\p{N}]/u.test(text) && (confidence < DOUBTFUL || (/\p{N}{3}/u.test(text) && confidence < 95) || (/\p{N}/u.test(text) && confidence < 88));
+    const count = lines.reduce((sum, { words }) => sum + words.length, 0);
+    const groups = lines.flatMap((line) => {
+      const found = [];
+      line.words.forEach((word, i) => {
+        if (!isDoubtful(word)) return;
+        const last = found.at(-1);
+        if (last && last.end === i) last.end = i + 1; else found.push({ line, start: i, end: i + 1 });
+      });
+      return found;
+    });
+    // Letra a mano o una hoja muy sucia: verla de cerca no la aclara.
+    if (groups.reduce((sum, { start, end }) => sum + end - start, 0) > count * 0.3) return;
+    for (const group of groups.slice(0, MAX_REREADS)) group.words = group.line.words.slice(group.start, group.end);
+    for (const { line, words } of groups.slice(0, MAX_REREADS)) {
+      const box = words.map(({ bbox }) => bbox).reduce(joinBoxes);
+      const start = line.words.indexOf(words[0]);
+      const height = box.y1 - box.y0;
+      const before = line.words[start - 1]?.bbox.x1 ?? -Infinity;
+      const after = line.words[start + words.length]?.bbox.x0 ?? Infinity;
+      const [x0, x1] = [Math.max(0, box.x0 - 12, (before + box.x0) / 2), Math.min(clean.width, box.x1 + 12, (after + box.x1) / 2)];
+      const [y0, y1] = [Math.max(0, box.y0 - 4), Math.min(clean.height, box.y1 + 4)];
+      if (height < 10 || height > 150 || x1 - x0 < 8) continue;
+      const sure = sureness(words);
+      const again = await readPiece(worker, clean, { x0, y0, x1, y1 }, height, onProgress);
+      const [digits, otherDigits] = [words, again].map((some) => some.map(({ text }) => text.replace(/\D/g, '')).join(''));
+      if (!again.length || (!digits && lettersIn(again) < lettersIn(words) * 0.6)) continue;
+      const isOther = digits && digits !== otherDigits;
+      // Dos lecturas con cifras distintas: una está mal y no se sabe cuál, así que se marca.
+      if (isOther && sureness(again) > 60) for (const word of [...words, ...again]) if (/\d/.test(word.text)) word.confidence = Math.min(word.confidence, UNSURE);
+      const isNumber = (some) => some.every(({ text }) => /^[($]*\d[\d.,]*\)?[.,;:]*$/.test(text));
+      if (isOther && isNumber(words) && !(isNumber(again) && digits.length === otherDigits.length)) continue;
+      if (sureness(again) <= sure + (isOther ? 20 : 8)) continue;
+      line.words.splice(start, words.length, ...again);
+    }
   }
 
   /** Lee la hoja girada `turn` grados, después de enderezarla. */
@@ -774,18 +1006,27 @@
     const { clean, ...found } = prepare(page);
     const isBlock = removeSpecks(clean, found); // Entre tanta mota, buscar columnas parte los renglones
     const image = await toPng(clean);
-    clean.width = 0;
+    // La primera lectura lleva los guiones: sin ellos, Tesseract cree que hay columnas.
+    const leaders = findLeaders(found);
+    eraseLeaders(clean, found, leaders);
     // El PNG se manda copiado: puede hacer falta otra vez.
-    let result = await ask(worker, { image, isBlock }, onProgress);
-    let lines = linesOf(result);
+    let result = await ask(worker, { image, mode: isBlock ? '6' : '3' }, onProgress);
+    let lines = cutLeaders(linesOf(result), leaders);
     const column = !isBlock && findProse(lines);
+    // Con el relleno de guiones de una escritura siempre es un solo bloque de renglones.
     if (column && skipsRows(found, lines, column)) {
-      const again = await ask(worker, { image, isBlock: true }, onProgress);
-      if (lettersOf(linesOf(again)) > lettersOf(lines)) { result = again; lines = linesOf(again); }
+      const again = await ask(worker, { image, mode: '6' }, onProgress);
+      const others = cutLeaders(linesOf(again), leaders);
+      if (lettersOf(others) > lettersOf(lines)) { result = again; lines = others; }
     }
     const upright = lines.filter(isUpright);
+    if (lettersOf(upright) > lettersOf(lines) * 0.5) {
+      await reread(worker, clean, upright, onProgress);
+      if (findProse(upright)) upright.push(...await readMissed(worker, clean, found, upright, onProgress));
+    }
+    clean.width = 0;
     return {
-      ...found, canvas: page, confidence: result.confidence, lines: upright,
+      ...found, leaders, canvas: page, confidence: result.confidence, lines: upright,
       letters: lettersOf(upright), sideways: lettersOf(lines) - lettersOf(upright),
     };
   }
@@ -814,20 +1055,23 @@
       return found;
     });
     // Perder una palabra o una cifra es peor que leerla mal: solo se quitan las que parecen manchas.
-    const isReal = ({ text, confidence }) => /^[\p{L}\p{N}]{4,}[.,:;]?$|\p{N}.*\p{N}|^\p{Sc}$/u.test(text)
+    const isReal = ({ text, confidence }) => /^[\p{L}\p{N}]{4,}[.,:;]?$|\p{N}.*\p{N}|^\p{Sc}$|^[IVXYLl1|]{1,5}[.,]-?$/u.test(text)
       || (text.trim() && confidence >= (text.length < 3 ? 45 : MIN_WORD_CONFIDENCE));
     const pitch = typewriterPitch(best.lines);
     best.lines = best.lines.map((line) => {
       const words = line.words.filter(isReal);
-      return { ...line, words: pitch ? joinDashes(spaceTypewriter(words, pitch)) : words.flatMap(splitWord) };
+      return { ...line, words: pitch ? joinDashes(spaceTypewriter(words, pitch)) : words.flatMap((word) => splitWord(word, best)) };
     }).filter(({ words }) => words.length);
     best.pitch = pitch;
     const column = findProse(best.lines);
     best.isProse = Boolean(column);
     if (column) best.lines = trimMargins(best.lines, column);
+    best.lines = Caja.fixReading(best.lines, best.isProse);
     Object.assign(best, findDrawings(best, best.lines, column));
     if (!column || !pitch) markBold(best, best.lines); // En la máquina de escribir, el grosor es la fuerza del golpe
+    best.lines = addLeaders(best.lines, best.leaders);
     delete best.ink;
+    delete best.leaders;
     return best;
   }
 

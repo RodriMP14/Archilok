@@ -31,7 +31,7 @@
 
   let marksDoubts = true; // Resaltar lo que se leyó con dudas en un escaneo
 
-  function runXml({ text: original, font, size, color, stretch }) {
+  function runXml({ text: original, font, size, color, stretch, isTab }) {
     const text = original.replace(PRIVATE_BULLETS, '•');
     const family = SYMBOL_FONT.test(font.family) ? 'Arial' : escapeXml(font.family);
     const halfPoints = Math.max(2, Math.round(size * 2));
@@ -43,7 +43,7 @@
       + (font.needsReview && marksDoubts ? '<w:highlight w:val="yellow"/>' : '')
       + (stretch ? `<w:w w:val="${stretch}"/>` : '')
       + `<w:sz w:val="${halfPoints}"/><w:szCs w:val="${halfPoints}"/>`
-      + `</w:rPr><w:t xml:space="preserve">${escapeXml(text)}</w:t></w:r>`;
+      + `</w:rPr>${isTab ? '<w:tab/>' : `<w:t xml:space="preserve">${escapeXml(text)}</w:t>`}</w:r>`;
   }
 
   const ruler = document.createElement('canvas').getContext('2d');
@@ -62,16 +62,33 @@
       + `${runs.map((run) => runXml({ ...run, stretch })).join('')}</w:p>`;
   }
 
+  const isLeader = ({ font, text }) => Boolean(font.leader && text.trim());
+
+  /** Tabuladores que llenan de guiones («- - - -») los huecos que los llevaban, a cualquier ancho. */
+  function tabsXml({ runs, right }, margin) {
+    const leaders = runs.filter(isLeader);
+    if (!leaders.length) return '';
+    const last = runs.findLast(({ text }) => text.trim());
+    const stops = leaders.map((leader, i) => {
+      const next = leaders[i + 1];
+      if (leader === last) return ['right', Math.abs(margin.end - right) < 30 ? margin.end : Math.max(right, leader.right)];
+      // Un título entre dos tiras de guiones va centrado entre ellas.
+      if (leader === runs[0] && next === last) return ['center', (leader.right + next.x) / 2];
+      return ['left', leader.right];
+    });
+    return `<w:tabs>${stops.map(([kind, at]) => `<w:tab w:val="${kind}" w:leader="hyphen" w:pos="${Math.max(1, twips(at - margin.left))}"/>`).join('')}</w:tabs>`;
+  }
+
   function paragraphXml(paragraph, spaceBefore, margin) {
     const { align, runs, lineHeight } = paragraph;
     const usesIndent = align === 'left' || align === 'both';
     const left = usesIndent ? Math.max(0, twips(paragraph.indent - margin.left)) : 0;
     const first = usesIndent ? twips(paragraph.firstIndent) : 0;
-    return '<w:p><w:pPr>'
+    return `<w:p><w:pPr>${tabsXml(paragraph, margin)}`
       + `<w:spacing w:before="${twips(spaceBefore)}" w:after="0" w:line="${twips(lineHeight)}" w:lineRule="atLeast"/>`
       + `<w:ind w:left="${left}" w:firstLine="${Math.max(0, first)}"/>`
       + `<w:jc w:val="${align}"/>`
-      + `</w:pPr>${runs.map(runXml).join('')}</w:p>`;
+      + `</w:pPr>${runs.map((run) => runXml({ ...run, isTab: isLeader(run) })).join('')}</w:p>`;
   }
 
   function tableXml({ rows, columns, bordered }, margin) {
@@ -140,10 +157,12 @@
       return { x: element.indent, right: Math.max(...element.lines.map((line) => line.right)), top: element.top };
     });
     const clamp = (value, max) => Math.max(0, Math.min(value, max));
+    const end = Math.max(...boxes.map((box) => box.right));
     return {
+      end,
       left: clamp(Math.min(...boxes.map((box) => box.x)), width * 0.3),
       // Un poco de holgura: las fuentes de Word pueden ser algo más anchas.
-      right: clamp(width - Math.max(...boxes.map((box) => box.right)) - 4, width * 0.3),
+      right: clamp(width - end - 4, width * 0.3),
       top: clamp(Math.min(...boxes.map((box) => box.top)), height * 0.3),
       bottom: Math.min(18, height * 0.03),
     };
