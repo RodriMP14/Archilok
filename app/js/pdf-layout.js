@@ -19,6 +19,40 @@
   const measure = document.createElement('canvas').getContext('2d');
   const arialWidth = (text) => { measure.font = '100px Arial, Helvetica, sans-serif'; return measure.measureText(text).width / 100; };
 
+  // Ancho de cada letra (centésimas de em, en base 36), normal y negrita: la computadora
+  // puede no tener la letra del escaneo, y sin medidas no se podría reconocer.
+  const WIDTH_LETTERS = 'abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ';
+  const FAMILY_WIDTHS = {
+    'Arial': ['1k1k1e1k1k0s1k1k0m0m1e0m2b1k1k1k1k0x1e0s1k1e201e1e1e1v1v20201v1p26200s1e1v1k2b20261v26201v1p201v2m1v1v1p', '1k1p1k1p1k0x1p1p0s0s1k0s2h1p1p1p1p131k0x1p1k261k1k1e202020201v1p26200s1k201p2b20261v26201v1p201v2m1v1v1p'],
+    'Times New Roman': ['181e181e180x1e1e0s0s1e0s261e1e1e1e0x130s1e1e201e1e18201v1v201p1k20200x13201p2h20201k201v1k1p20202m20201p', '1e1k181k180x1e1k0s0x1k0s2b1k1e1k1k18130x1k1e201e1e18201v20201v1p2626131e261v2m20261p26201k1v20202s20201v'],
+    'Bookman Old Style': ['1m1q1g1q1g0w1i1u0u0u1q0u2m1u1k1q1m181g121w1g261k1i1c1w222228201s28280y1o201o2k22281q28201u1q261y2o201s1s', '1m1o1m1s1m121m1w100y1u0y2s1w1q1s1q1a1g1a1u1o281o1q1k20202226201w262a141s281s2m22281u28261u1y22202m261y1s'],
+    'Georgia': ['1e1k191l1c0x1f1m0t0t1i0t2g1n1i1l1k15170z1m1e221e1d181v1t1s231t1o2129131g1x1o2l25221p221y1k1q241v2q1z1q1o', '1o1t1h1u1l131m1w0z0z1r0y2u1x1s1u1t1g1f141w1l2e1n1k1h2424202b201v292j191o2a1x2u2c2a1y2a281t1w2b243529211x'],
+    'Cambria': ['1d1j181j1d0u1d1j0s0r1g0r2b1k1h1k1j15170y1j1e251c1e191q1p1k1u1m1i1p1x0w0v1r1i2a1w1t1l1t1q1e1n1t1o2k1l1l1i', '1i1n1b1o1h0x1g1o0v0u1n0v2h1o1l1o1n1a1a111o1h281h1h1c1t1t1l1y1m1j1t200z0y1w1j2d1w1y1p1y1u1f1s1w1r2o1q1o1l'],
+    'Calibri': ['1c1h161h1e0v1b1h0n0o190n281h1h1h1h0z130x1h191z1719141m1i1h1q1d1a1r1q0p0w1g162d1t1u1g1v1i1a1d1s1l2h1g1d1b', '1d1i161i1e0w1b1i0p0q1c0p291i1i1i1i10140z1i1b231a1b141p1k1h1r1d1a1s1r0r0x1j162f1u1w1h1x1k1b1e1t1n2j1j1g1c'],
+    'Century Schoolbook': ['1k1k181l1e0x1i1p0v0u1n0v2h1p1e1l1k181a131p1i261i1i1c20202026201v262b151k261v2m29261v26201r1v29202q1y1y1p', '1p1t1k1v1l131p1x110z1v0z2o1x1p1v1t1g1e171x1p2h1p1p1i2426262b24202b2f181t29202q2b2b242b291v202b242q20201v'],
+    'Verdana': ['1o1q1g1q1o0z1q1r0r0y1n0r2p1r1p1q1q171g131r1n2a1n1n1h1w1x1y251r1l262316191x1k2c23271o271y1w1q211w2r1x1q1x', '1v1y1n1y1u161y1z0y141v0y2y1z1x1y1y1e1n1a1z1t2q1v1t1o2624202b1w1t292c1j1k251s2n2d2d212d261z1w29243524221x'],
+  };
+  const widthTables = new Map();
+
+  /** Ancho de un texto con letra de tamaño 1. */
+  function textWidthIn(family, text, bold = false) {
+    const key = `${family}|${bold}`;
+    if (!widthTables.has(key)) {
+      const packed = FAMILY_WIDTHS[family]?.[bold ? 1 : 0] || '';
+      widthTables.set(key, new Map(packed.match(/../g)?.map((pair, i) => [WIDTH_LETTERS[i], parseInt(pair, 36) / 100])));
+    }
+    const table = widthTables.get(key);
+    let sum = 0;
+    for (const char of text.normalize('NFD').replace(/\p{M}/gu, '')) {
+      if (!table.has(char)) {
+        measure.font = `${bold ? 'bold ' : ''}100px "${family}"`;
+        table.set(char, measure.measureText(char).width / 100);
+      }
+      sum += table.get(char);
+    }
+    return sum;
+  }
+
   /** ¿Las letras miden más parecido a Arial que a Times? */
   function looksLikeArial(glyphs = new Map()) {
     const distance = (width, family, char) => Math.min(...['', 'bold '].map((weight) => {
@@ -147,12 +181,14 @@
       }
       current.pieces.push(piece);
       const last = current.runs.at(-1);
-      const needsSpace = last && gap > piece.size * 0.15 && !/\s$/.test(last.text) && !/^\s/.test(piece.text);
+      const needsSpace = last && (piece.isWord || gap > piece.size * 0.15) && !/\s$/.test(last.text) && !/^\s/.test(piece.text);
       if (last && last.font === piece.font && Math.abs(last.size - piece.size) < 0.5) {
         last.text += (needsSpace ? ' ' : '') + piece.text;
       } else {
-        if (needsSpace) last.text += ' ';
-        current.runs.push({ text: piece.text, font: piece.font, size: piece.size, ...(piece.font.leader && { x: piece.x, right: piece.right }) });
+        // El espacio tras un subrayado o un título espaciado va con lo que sigue.
+        const isMarked = needsSpace && !piece.font.leader && (last.font.underline || last.font.needsReview || last.font.tracking > 1);
+        if (needsSpace && !isMarked) last.text += ' ';
+        current.runs.push({ text: (isMarked ? ' ' : '') + piece.text, font: piece.font, size: piece.size, ...(piece.font.leader && { x: piece.x, right: piece.right }) });
       }
       current.right = Math.max(current.right, piece.right);
       if (piece.size > current.size) Object.assign(current, { size: piece.size, baseline: piece.baseline });
@@ -403,7 +439,7 @@
     };
   }
 
-  function buildParagraphs(rows, bounds) {
+  function buildParagraphs(rows, bounds, isProse) {
     const width = bounds.right - bounds.x;
     const paragraphs = [];
     let current = null;
@@ -416,7 +452,8 @@
         && step < row.size * 1.75
         && Math.abs(line.size - previous.size) < previous.size * 0.12
         // Si la primera palabra cabía en la línea anterior, el salto era intencionado.
-        && bounds.right - previous.right < firstWordWidth(line) + line.size * 0.5
+        && bounds.right - previous.right < Math.max(firstWordWidth(line) + line.size * 0.5, isProse ? width * 0.05 : 0)
+        && !previous.runs.some((run) => run.tab) && !line.runs.some((run) => run.tab)
         && line.x < previous.x + line.size // Sin sangría de párrafo nuevo
         // Renglones alineados a la derecha: cada uno empieza donde le toca.
         && !(line.x - bounds.x > width * 0.4 && Math.abs(line.x - previous.x) > 1)
@@ -432,6 +469,10 @@
       previous = line;
     }
 
+    // En un texto corrido, todos los renglones van a la misma distancia.
+    const steps = rows.slice(1).map((row, i) => row.baseline - rows[i].baseline).sort((a, b) => a - b);
+    const sizes = rows.map(({ size }) => size).sort((a, b) => a - b);
+    const [pitch, common] = [steps[steps.length >> 1], sizes[sizes.length >> 1]];
     for (const paragraph of paragraphs) {
       const { lines } = paragraph;
       paragraph.indent = Math.min(...lines.map((line) => line.x));
@@ -439,9 +480,12 @@
       paragraph.align = alignment(lines, bounds, width);
       paragraph.runs = joinLines(lines);
       paragraph.right = bounds.right;
+      paragraph.isProse = isProse;
       paragraph.lineHeight = lines.length > 1
         ? (lines.at(-1).baseline - lines[0].baseline) / (lines.length - 1)
         : lines[0].size * 1.2;
+      if (isProse && lines.length > 1) paragraph.align = 'both';
+      if (isProse && rows.length > 10 && pitch > common && pitch < common * 1.6 && lines.every(({ size }) => size === common)) Object.assign(paragraph, { lineHeight: pitch, isExact: true });
     }
     return paragraphs;
   }
@@ -476,7 +520,7 @@
       }
       for (const run of line.runs) {
         const tail = runs.at(-1);
-        const same = tail && tail.font === run.font && tail.color === run.color && Math.abs(tail.size - run.size) < 0.5;
+        const same = tail && !tail.tab && !run.tab && tail.font === run.font && tail.color === run.color && Math.abs(tail.size - run.size) < 0.5;
         if (same) tail.text += run.text;
         else runs.push({ ...run });
       }
@@ -644,20 +688,26 @@
       if (table) elements.push(table);
       else {
         // Varias piezas en una línea que no forman columnas: se leen seguidas.
-        const flat = group.map((row) => ({ ...row, cells: [mergeCells(row.cells)] }));
-        elements.push(...buildParagraphs(flat, bounds));
+        const flat = group.map((row) => ({ ...row, cells: [mergeCells(row.cells, isProse)] }));
+        elements.push(...buildParagraphs(flat, bounds, isProse));
       }
       index = end;
     }
     return elements;
   }
 
-  function mergeCells(cells) {
+  function mergeCells(cells, isProse) {
     if (cells.length === 1) return cells[0];
     return {
       ...cells[0],
       right: cells.at(-1).right,
-      runs: cells.flatMap((cell, i) => (i ? [{ ...cell.runs[0], text: ' ' }, ...cell.runs] : cell.runs)),
+      runs: cells.flatMap((cell, i) => {
+        if (!i) return cell.runs;
+        const before = cells[i - 1];
+        // «NOTARÍA N° 2      FOLIO N°    1234»: cada dato en su sitio, con un tabulador.
+        const isTab = isProse && cell.x - before.right > cell.size * 1.5 && !before.runs.at(-1).font.leader && !cell.runs[0].font.leader;
+        return [{ ...cell.runs[0], text: isTab ? '\t' : ' ', ...(isTab && { tab: true, x: cell.x }) }, ...cell.runs];
+      }),
     };
   }
 
@@ -693,11 +743,12 @@
   // --- Páginas escaneadas -----------------------------------------------------
 
   const OCR_SCALE = 300 / 72; // Tesseract rinde mejor con letras de 300 ppp
-  const OCR_MAX_SIDE = 4000;
+  const OCR_MAX_SIDE = 4300; // Una hoja oficio a 300 ppp: reducirla emborrona las letras
   // Seguridad por debajo de la cual una palabra se marca para revisarla. Una cifra mal leída es peor.
   const DOUBTFUL = 70;
   const DOUBTFUL_NUMBER = 88;
-  const scanFont = (family, bold, needsReview = false) => ({ family, generic: { Arial: 'sans', 'Courier New': 'mono' }[family] || 'serif', bold, italic: false, needsReview });
+  const SANS = ['Arial', 'Calibri', 'Verdana'];
+  const scanFont = (family, bold, needsReview = false) => ({ family, generic: family === 'Courier New' ? 'mono' : SANS.includes(family) ? 'sans' : 'serif', bold, italic: false, needsReview });
 
   /** Tamaño de letra de una línea, según la altura de sus palabras. */
   function lineSize({ words }) {
@@ -721,13 +772,15 @@
   function guessFamily(lines) {
     const words = lines.flatMap((line) => line.words).filter(({ text, confidence }) => /^\p{L}{4,}$/u.test(text) && confidence > 80);
     if (words.length < 8) return 'Arial';
-    const spread = (font) => {
-      measure.font = `100px ${font}`;
-      const ratios = words.map(({ text, bbox }) => (bbox.x1 - bbox.x0) / measure.measureText(text).width).sort((a, b) => a - b);
+    const spread = (family) => {
+      const ratios = words.map(({ text, bbox, bold }) => (bbox.x1 - bbox.x0) / textWidthIn(family, text, bold)).sort((a, b) => a - b);
       const middle = ratios[ratios.length >> 1];
       return ratios.reduce((sum, ratio) => sum + Math.min(0.2, Math.abs(ratio / middle - 1)), 0);
     };
-    return spread('"Times New Roman", Times, serif') < spread('Arial, Helvetica, sans-serif') ? 'Times New Roman' : 'Arial';
+    const usual = spread('Times New Roman') < spread('Arial') ? 'Times New Roman' : 'Arial';
+    // Otra letra solo si encaja claramente mejor y hay bastante texto para saberlo.
+    const best = Object.keys(FAMILY_WIDTHS).reduce((least, family) => (spread(family) < spread(least) ? family : least), usual);
+    return words.length > 60 && spread(best) < spread(usual) * 0.8 ? best : usual;
   }
 
   /** En un texto corrido, un renglón solo es de otro tamaño si también es más ancho: la altura engaña con manchas o subrayados. */
@@ -736,8 +789,7 @@
     const ratios = lines.map(({ words }) => {
       const read = words.filter(({ text, leader }) => !leader && /[\p{L}\p{N}]/u.test(text));
       const natural = read.reduce((sum, { text, bold }) => {
-        measure.font = `${bold ? 'bold ' : ''}100px "${family}"`;
-        return sum + measure.measureText(text).width;
+        return sum + textWidthIn(family, text, bold);
       }, 0);
       return natural ? read.reduce((sum, { bbox }) => sum + bbox.x1 - bbox.x0, 0) / natural : 0;
     });
@@ -745,6 +797,7 @@
     lines.forEach(({ words }, i) => {
       if (words.some(({ leader }) => leader) || Math.abs(ratios[i] / usual - 1) < 0.25) sizes[i] = common;
     });
+    return { common, real: usual };
   }
 
   /** Una hoja copiada de lado queda con los márgenes inclinados: se ponen a plomo. */
@@ -769,26 +822,81 @@
   }
 
   /** Palabras reconocidas -> los mismos trozos de línea que da un PDF con texto. */
-  function toPieces(lines, scale, { pitch = 0, isProse = false } = {}) {
+  function toPieces(read, scale, { pitch = 0, isProse = false } = {}) {
+    const lines = isProse ? [...read].sort((a, b) => a.baseline.y0 - b.baseline.y0) : read;
     // En la máquina de escribir, el ancho de la letra dice su tamaño exacto.
     const sizes = pitch ? lines.map(() => pitch / 0.6) : lineSizes(lines);
     const family = pitch ? 'Courier New' : guessFamily(lines);
-    if (isProse && !pitch) evenSizes(lines, sizes, family);
-    const [regular, heavy, regularDoubt, heavyDoubt] = [[false], [true], [false, true], [true, true]].map((kind) => scanFont(family, ...kind));
-    const leaderFont = { ...regular, leader: true };
+    const body = isProse && !pitch && evenSizes(lines, sizes, family);
+    const halves = (value) => Math.max(4, Math.round(value / scale * 2) / 2);
+    // El tamaño va de medio en medio punto; lo que falte para dar el ancho del papel se reparte entre las letras.
+    const bodySize = body && (Math.abs(body.real / body.common - 1) < 0.09 ? halves(body.common) : halves(body.real));
+    const bodyTracking = body ? Math.max(-0.6, Math.min(0.6, Math.round((body.real / scale - bodySize) * 0.6 * 20) / 20)) : 0;
+    // El membrete va antes del primer renglón largo o con relleno, y puede llevar otra letra.
+    const spanOf = ({ words }) => words.at(-1).bbox.x1 - words[0].bbox.x0;
+    const widest = Math.max(...lines.map(spanOf));
+    const start = body ? Math.max(0, lines.findIndex((line, i) => line.words.some(({ leader }) => leader)
+      || (lettersOf(line.words) > 35 && spanOf(line) > widest * 0.8 && sizes[i] === body.common))) : 0;
+    const headFamily = start ? guessFormFamily(lines.slice(0, start).map(({ words }) => words)) : family;
+    const fonts = new Map();
+    const fontOf = (...kind) => {
+      const key = kind.join('|');
+      if (!fonts.has(key)) {
+        const [name, bold, needsReview, underline, tracking] = kind;
+        fonts.set(key, { ...scanFont(name, bold, needsReview), underline, tracking });
+      }
+      return fonts.get(key);
+    };
+    const leaderFont = { ...fontOf(family, false, false, false, bodyTracking), leader: true };
+    /** Tamaño y separación de letras de una palabra o de un trozo del membrete. */
+    const fit = (name, some, height) => {
+      const text = some.map((word) => word.text).join(' ');
+      const width = some.at(-1).bbox.x1 - some[0].bbox.x0;
+      const natural = textWidthIn(name, text, some.filter(({ bold }) => bold).length * 2 > some.length);
+      const size = halves(Math.min(width / natural, height * 1.12));
+      const extra = (width / scale - natural * size) / Math.max(1, text.length - 1);
+      return { size, tracking: Math.abs(extra) < size * 0.02 ? 0 : Math.round(extra * 5) / 5 };
+    };
     return lines.map(({ words, baseline }, i) => {
-      const size = Math.max(4, Math.round(sizes[i] / scale * 2) / 2);
+      const isHead = i < start;
+      const parts = new Map(); // Palabra del membrete -> medidas de su trozo
+      if (isHead) {
+        const groups = [];
+        for (const word of words) {
+          const last = groups.at(-1);
+          if (last && word.bbox.x0 - last.at(-1).bbox.x1 < sizes[i] * 1.2) last.push(word); else groups.push([word]);
+        }
+        for (const group of groups) for (const word of group) parts.set(word, fit(headFamily, group, lineSize({ words: group }) || sizes[i]));
+      }
+      const isBody = body && !isHead && sizes[i] === body.common;
+      const size = isBody ? bodySize : halves(sizes[i]);
       const slope = (baseline.y1 - baseline.y0) / ((baseline.x1 - baseline.x0) || 1);
-      return words.filter(({ text }) => !/^[|_—–~]+$/.test(text)).map(({ text, bbox, bold, confidence, leader }, n) => {
+      return words.filter(({ text }) => !/^[|_—–~]+$/.test(text)).flatMap((word, n) => {
+        const { text, bbox, bold, confidence, leader, underline } = word;
         // Una viñeta es un punto pequeño que se confunde con una letra o un símbolo.
         const isBullet = n === 0 && words.length > 1 && /^([a-z]|[^\p{L}\p{N}(¿¡"“]{1,2}|\*e)$/u.test(text)
           && bbox.y1 - bbox.y0 < sizes[i] * 0.45 && words[1].bbox.x0 - bbox.x1 > sizes[i] * 0.3;
         const needsReview = !isBullet && /[\p{L}\p{N}]/u.test(text) && confidence < (/\p{N}/u.test(text) ? DOUBTFUL_NUMBER : DOUBTFUL);
-        return {
-          text: isBullet ? '•' : text, x: bbox.x0 / scale, right: bbox.x1 / scale, size,
-          font: leader ? leaderFont : needsReview ? (bold ? heavyDoubt : regularDoubt) : (bold ? heavy : regular),
+        let tracking = isBody ? bodyTracking : 0;
+        // «P R I M E R A»: un título en mayúsculas con las letras separadas.
+        if (isBody && /^\p{Lu}{4,}[^\p{L}]*$/u.test(text)) {
+          const wide = (bbox.x1 - bbox.x0) - textWidthIn(family, text, bold) * body.real;
+          if (wide > textWidthIn(family, text, bold) * body.real * 0.3) tracking = Math.round(wide / (text.length - 1) / scale * 2) / 2;
+        }
+        const own = parts.get(word) || { size, tracking };
+        const piece = {
+          isWord: true, // Lo leído ya viene separado en palabras
+          text: isBullet ? '•' : text, x: bbox.x0 / scale, right: bbox.x1 / scale, size: own.size,
+          font: leader ? leaderFont : fontOf(isHead ? headFamily : family, Boolean(bold), needsReview, Boolean(underline) && !isHead, own.tracking),
           baseline: (baseline.y0 + slope * (words[0].bbox.x0 - baseline.x0)) / scale,
         };
+        // Lo que sigue a un título espaciado («.-») va con la letra normal.
+        const [, title, after] = (tracking > 1 && text.match(/^(\p{Lu}+)([^\p{L}]+)$/u)) || [];
+        if (title) {
+          const middle = piece.right - textWidthIn(family, after, bold) * size;
+          return [{ ...piece, text: title, right: middle }, { ...piece, isWord: false, text: after, x: middle, font: fontOf(family, Boolean(bold), false, false, bodyTracking) }];
+        }
+        return [piece];
       });
     }).filter((pieces) => pieces.length);
   }
@@ -1304,6 +1412,14 @@
       elements.splice(next === -1 ? elements.length : next, 0, added);
     };
     tables.forEach(insert);
+    // La raya de un membrete, justo debajo de su renglón.
+    if (isProse) {
+      for (const rule of rules.filter(({ x, right }) => right - x > width * 0.15)) {
+        const owner = elements.find((element) => element.type === 'paragraph' && element.lines.length === 1 && !element.runs.some(({ font }) => font.underline || font.leader)
+          && rule.top > element.bottom && rule.top < element.bottom + element.lines[0].size * 1.1);
+        if (owner) owner.rule = { right: Math.max(rule.right, owner.rule?.right || 0), gap: rule.top - owner.bottom };
+      }
+    }
     for (const box of pictures) insert({ type: 'image', ...box, blob: await cropImage(canvas, box, scale) });
     return elements;
   }
@@ -1318,5 +1434,5 @@
     }).filter(Boolean).join('\r\n\r\n');
   }
 
-  Object.assign(Caja, { readSegments, readGraphics, splitBlanks, segmentText: textOf, analyzePage, pageToText });
+  Object.assign(Caja, { textWidthIn, readSegments, readGraphics, splitBlanks, segmentText: textOf, analyzePage, pageToText });
 })(window.Caja);

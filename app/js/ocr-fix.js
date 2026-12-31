@@ -97,7 +97,7 @@
 
   const TITLES = new Set(('PRIMERA PRIMERO SEGUNDA SEGUNDO TERCERA TERCERO CUARTA CUARTO QUINTA QUINTO SEXTA SEXTO SEPTIMA SEPTIMO OCTAVA OCTAVO '
     + 'NOVENA NOVENO DECIMA DECIMO UNICA UNICO CLAUSULAS ANTECEDENTES DECLARACIONES DECLARAN CERTIFICO CERTIFICA RESULTANDO CONSIDERANDO '
-    + 'RESUELVE TRANSITORIOS CAPITULO ACUERDO CONTRATO TESTIMONIO VENDEN VENDE').split(' '));
+    + 'RESUELVE TRANSITORIOS CAPITULO ACUERDO CONTRATO TESTIMONIO VENDEN VENDE EXPUESTO TRANSMITIENDO').split(' '));
   const plain = (text) => text.normalize('NFD').replace(/[^\p{L}]/gu, '');
 
   /** «PRIMER A.-» -> «PRIMERA.-»: un título con las letras separadas se lee en trozos. */
@@ -106,13 +106,17 @@
       for (let count = Math.min(8, words.length - start); count > 1; count -= 1) {
         const parts = words.slice(start, start + count);
         if (parts.some(({ text }) => /[\p{Ll}\d]/u.test(text)) || !parts.slice(1, -1).every(({ text }) => /^\p{L}+$/u.test(text))) continue;
-        if (!/^\p{L}+$/u.test(parts[0].text) || !TITLES.has(plain(parts.map(({ text }) => text).join('')))) continue;
+        const read = plain(parts.map(({ text }) => text).join(''));
+        // «S E GUNDDA.-»: una letra de más o de menos, solo al empezar el renglón.
+        const near = !TITLES.has(read) && !start && read.length >= 6 && /[.:]-?$/.test(parts.at(-1).text) ? [...TITLES].filter((title) => distance(title, read) === 1) : [];
+        if (!/^\p{L}+$/u.test(parts[0].text) || !(TITLES.has(read) || near.length === 1)) continue;
         const [first, last] = [parts[0], parts.at(-1)];
         const box = {
           x0: first.bbox.x0, x1: last.bbox.x1,
           y0: Math.min(...parts.map(({ bbox }) => bbox.y0)), y1: Math.max(...parts.map(({ bbox }) => bbox.y1)),
         };
         const joined = { ...first, text: parts.map(({ text }) => text).join(''), bbox: box, symbols: [], confidence: Math.max(...parts.map(({ confidence }) => confidence)) };
+        if (near.length) Object.assign(joined, { text: near[0] + last.text.match(/[^\p{L}]*$/u)[0], confidence: CHANGED });
         return [...words.slice(0, start), joined, ...words.slice(start + count)];
       }
     }
@@ -121,11 +125,11 @@
 
   /** «Il.-», «1V.-» o «IIL.-» al empezar un renglón son numerales romanos. */
   function fixRoman(word) {
-    const [, read] = word.text.match(/^([IVXYTLl1|]{1,5})[.,]?-$/) || [];
-    if (!read || /^(1+|L|T)$/.test(read)) return;
+    const [, read, end] = word.text.match(/^([IVXYTLl1|]{1,5})([.,]?-|\.)$/) || [];
+    if (!read || (end === '.' && read.length < 2) || /^(1+|L|T)$/.test(read)) return;
     const roman = read[0].replace(/[TLl1|]/, 'I').replace('Y', 'V') + read.slice(1).replace(/[TLl1|]/g, 'I').replace(/Y/g, 'V');
     if (!/^X{0,3}(IX|IV|V?I{0,3})$/.test(roman)) return;
-    word.text = `${roman}.-`;
+    word.text = `${roman}${end === '.' ? '.' : '.-'}`;
     word.confidence = Math.max(word.confidence, 90);
   }
 
@@ -161,23 +165,107 @@
     }
   }
 
+  /** «DE+iNITIVO», leída con muchas dudas, es la única palabra clara de la hoja que se le parece. */
+  function fixBroken(words) {
+    const clear = new Set(words.filter(({ text, confidence }) => confidence >= 88 && /^\p{Lu}{8,}[.,:;]?$/u.test(text)).map(({ text }) => text.replace(/[.,:;]$/, '')));
+    for (const word of words) {
+      const [, body, after] = word.text.match(/^(.*?)([.,:;]*)$/u);
+      if (word.confidence >= 65 || body.length < 8 || /\d{3}/.test(body) || clear.has(body) || (body.match(/\p{Lu}/gu) || []).length < body.length * 0.5) continue;
+      const near = [...clear].filter((other) => distance(body.toUpperCase(), other) <= Math.floor(other.length * 0.3));
+      if (near.length !== 1) continue;
+      word.text = near[0] + after;
+      word.confidence = Math.min(word.confidence, CHANGED);
+    }
+  }
+
+  /** «IN TESTAMENTARIA» -> «INTESTAMENTARIA», si así está escrita en otra parte de la hoja. */
+  function joinSplit(words, known) {
+    const result = [];
+    for (const word of words) {
+      const last = result.at(-1);
+      const text = last && last.text + word.text;
+      if (last && /^\p{Lu}+$/u.test(last.text) && /^\p{Lu}+[.,:;]?$/u.test(word.text) && known.has(text.replace(/[.,:;]$/, ''))) {
+        result[result.length - 1] = {
+          ...last, text, symbols: [], confidence: Math.min(last.confidence, word.confidence),
+          bbox: { x0: last.bbox.x0, x1: word.bbox.x1, y0: Math.min(last.bbox.y0, word.bbox.y0), y1: Math.max(last.bbox.y1, word.bbox.y1) },
+        };
+      } else {
+        // «DEFI FINÍTIVO»: dos trozos que no son nada por separado y juntos casi son una palabra clara.
+        const core = ({ text: own }) => own.replace(/[.,:;]$/, '');
+        const isPart = (some) => some && /^\p{Lu}{3,}[.,:;]?$/u.test(some.text) && !known.has(core(some)) && some.confidence < 90;
+        const near = isPart(last) && isPart(word) && text.length >= 9 ? [...known].filter((other) => distance(core({ text }), other) <= 2) : [];
+        if (near.length !== 1) { result.push(word); continue; }
+        result[result.length - 1] = {
+          ...last, text: near[0] + (text.match(/[.,:;]$/)?.[0] || ''), symbols: [], confidence: CHANGED,
+          bbox: { x0: last.bbox.x0, x1: word.bbox.x1, y0: Math.min(last.bbox.y0, word.bbox.y0), y1: Math.max(last.bbox.y1, word.bbox.y1) },
+        };
+      }
+    }
+    return result;
+  }
+
+  /** «cuatro(6704)» y «MARIOANDRÉS», si «MARIO» y «ANDRÉS» se leen claras en otra parte de la hoja. */
+  function addSpace(word, names) {
+    word.text = word.text.replace(/^(\p{Ll}{3,})(\(\d)/u, '$1 $2');
+    const [, body, after] = word.text.match(/^(\p{Lu}{8,})([.,:;]?)$/u) || [];
+    if (!body || names.get(body) > 1) return;
+    for (let i = 4; i <= body.length - 4; i += 1) {
+      if (names.get(body.slice(0, i)) > 1 && names.get(body.slice(i)) > 1) { word.text = `${body.slice(0, i)} ${body.slice(i)}${after}`; return; }
+    }
+  }
+
+  // Palabras que en español solo existen con acento: a este tamaño, la tilde se pierde al leer.
+  const ACCENTED = new Map('índice fotografía teléfono artículo código cláusula según también después además último única único día número'.split(' ').map((word) => [word.normalize('NFD').replace(/\p{M}/gu, ''), word]));
+
+  function fixAccents(words) {
+    const base = (text) => text.normalize('NFD').replace(/[\u0300\u0301]/g, '').normalize('NFC');
+    const coreOf = (text) => text.match(/^\p{Lu}?\p{Ll}{2,}/u)?.[0] || '';
+    for (const word of words) {
+      const core = coreOf(word.text);
+      if (!core || core !== base(core)) continue;
+      const lower = core.toLowerCase();
+      let fixed = lower.replace(/(and|iend)(o)(?=(nos|se|l[aeo]s?)$)/, (_, stem) => `${stem === 'and' ? 'ánd' : 'iénd'}o`).replace(/([aeo])ido$/, '$1ído');
+      if (ACCENTED.has(lower)) fixed = ACCENTED.get(lower);
+      if (fixed !== lower) word.text = (core[0] === lower[0] ? fixed[0] : fixed[0].toUpperCase()) + fixed.slice(1) + word.text.slice(core.length);
+    }
+  }
+
   /** Repasa los renglones leídos de una hoja. `isProse`: es un texto corrido, como una escritura. */
   function fixReading(lines, isProse) {
     const all = lines.flatMap(({ words }) => words);
     fixKeys(all);
-    if (isProse) fixCapitals(all);
+    if (isProse) { fixCapitals(all); fixBroken(all); }
+    const names = new Map();
+    for (const { text } of all) { const name = text.replace(/[.,:;]$/, ''); if (/^\p{Lu}{4,}$/u.test(name)) names.set(name, (names.get(name) || 0) + 1); }
+    if (isProse) { for (const word of all) addSpace(word, names); fixAccents(all); }
+    const known = new Set(all.map(({ text }) => text.replace(/[.,:;]$/, '')).filter((text) => /^\p{Lu}{9,}$/u.test(text)));
     return lines.map((line) => {
-      const words = isProse ? joinTitle(line.words) : line.words;
-      if (isProse && words.length > 1) fixRoman(words[0]);
+      const words = isProse ? joinSplit(joinTitle(line.words), known) : line.words;
+      if (isProse && words.length === 1 && !TITLES.has(plain(words[0].text)) && TITLES.has(`${plain(words[0].text)}S`) && /^\p{Lu}{7,}$/u.test(words[0].text)) {
+        // «A N T E C E D E N T E S»: la última letra separada se pierde. Queda marcada para revisarla.
+        words[0].text += 'S';
+        words[0].confidence = Math.min(words[0].confidence, CHANGED);
+      }
+      // Una mancha leída como comilla que nadie cierra: «“CAPITULO».
+      if (isProse && /^[“"‘'«]\p{Lu}+$/u.test(words[0]?.text) && TITLES.has(plain(words[0].text))) words[0].text = words[0].text.slice(1);
+      if (isProse && words.length > 1) fixRoman(words.find(({ text }) => /[\p{L}\p{N}]/u.test(text)) || words[0]);
       words.forEach((word, i) => {
         // «169.25 M?» -> «169.25 M²»
         if (/^m\?/i.test(word.text) && /\d$/.test(words[i - 1]?.text)) word.text = word.text.replace('?', '²');
-        if (isProse) word.text = word.text.replace(/^([a-z]\)),-$/, '$1.-');
+        if (isProse) word.text = word.text.replace(/^([a-z]\)),-$/, '$1.-').replace(/^([a-z])[l1|]\.-$/, '$1).-');
+        // «Artículo- 3467»: en mitad del renglón, ese guion va suelto.
+        if (isProse && i < words.length - 1 && !words[i + 1].leader) word.text = word.text.replace(/^(\p{L}?\p{Ll}{3,})-$/u, '$1 -');
         word.text = word.text.replace(/^N[*"']$/, 'N°');
+        // «PÚBLICA w 2»: el signo de número de un membrete.
+        if (isProse && /^(w|W|N[?”eo]|Nn)$/.test(word.text) && /^\p{Lu}{4,}$/u.test(words[i - 1]?.text) && /^\d+$/.test(words[i + 1]?.text)) word.text = 'N°';
+        if (isProse) word.text = word.text.replace(/^(cent|mil|kil)imetro(s?)(?=\P{L}|$)/u, (_, start, plural) => `${start}ímetro${plural}`).replace('kilímetro', 'kilómetro');
       });
       return { ...line, words };
     });
   }
 
-  Object.assign(Caja, { fixReading });
+  /** ¿Es una CURP o un RFC completo, con su dígito final correcto? */
+  const isValidKey = (text) => { const key = text.replace(/[^A-ZÑ&\d]/g, ''); return isCurp(key) || isRfc(key); };
+
+  Object.assign(Caja, { fixReading, isValidKey });
 })(window.Caja);

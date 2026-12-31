@@ -40,9 +40,11 @@
       + (font.bold ? '<w:b/>' : '')
       + (font.italic ? '<w:i/>' : '')
       + (color && color !== '#000000' ? `<w:color w:val="${color.slice(1)}"/>` : '')
-      + (font.needsReview && marksDoubts ? '<w:highlight w:val="yellow"/>' : '')
+      + (font.tracking ? `<w:spacing w:val="${twips(font.tracking)}"/>` : '')
       + (stretch ? `<w:w w:val="${stretch}"/>` : '')
       + `<w:sz w:val="${halfPoints}"/><w:szCs w:val="${halfPoints}"/>`
+      + (font.needsReview && marksDoubts ? '<w:highlight w:val="yellow"/>' : '')
+      + (font.underline ? '<w:u w:val="single"/>' : '')
       + `</w:rPr>${isTab ? '<w:tab/>' : `<w:t xml:space="preserve">${escapeXml(text)}</w:t>`}</w:r>`;
   }
 
@@ -66,17 +68,18 @@
 
   /** Tabuladores que llenan de guiones («- - - -») los huecos que los llevaban, a cualquier ancho. */
   function tabsXml({ runs, right }, margin) {
-    const leaders = runs.filter(isLeader);
+    const leaders = runs.filter((run) => isLeader(run) || run.tab);
     if (!leaders.length) return '';
     const last = runs.findLast(({ text }) => text.trim());
     const stops = leaders.map((leader, i) => {
+      if (leader.tab) return ['left', leader.x, 'none'];
       const next = leaders[i + 1];
       if (leader === last) return ['right', Math.abs(margin.end - right) < 30 ? margin.end : Math.max(right, leader.right)];
       // Un título entre dos tiras de guiones va centrado entre ellas.
       if (leader === runs[0] && next === last) return ['center', (leader.right + next.x) / 2];
       return ['left', leader.right];
     });
-    return `<w:tabs>${stops.map(([kind, at]) => `<w:tab w:val="${kind}" w:leader="hyphen" w:pos="${Math.max(1, twips(at - margin.left))}"/>`).join('')}</w:tabs>`;
+    return `<w:tabs>${stops.map(([kind, at, fill = 'hyphen']) => `<w:tab w:val="${kind}" w:leader="${fill}" w:pos="${Math.max(1, twips(at - margin.left))}"/>`).join('')}</w:tabs>`;
   }
 
   function paragraphXml(paragraph, spaceBefore, margin) {
@@ -84,11 +87,13 @@
     const usesIndent = align === 'left' || align === 'both';
     const left = usesIndent ? Math.max(0, twips(paragraph.indent - margin.left)) : 0;
     const first = usesIndent ? twips(paragraph.firstIndent) : 0;
-    return `<w:p><w:pPr>${tabsXml(paragraph, margin)}`
-      + `<w:spacing w:before="${twips(spaceBefore)}" w:after="0" w:line="${twips(lineHeight)}" w:lineRule="atLeast"/>`
-      + `<w:ind w:left="${left}" w:firstLine="${Math.max(0, first)}"/>`
+    const { rule, isExact } = paragraph;
+    const border = rule ? `<w:pBdr><w:bottom w:val="single" w:sz="8" w:space="${Math.max(1, Math.min(20, Math.round(rule.gap - sizeOf(runs) * DESCENT)))}" w:color="444444"/></w:pBdr>` : '';
+    return `<w:p><w:pPr>${border}${tabsXml(paragraph, margin)}`
+      + `<w:spacing w:before="${twips(spaceBefore)}" w:after="0" w:line="${twips(lineHeight)}" w:lineRule="${isExact ? 'exact' : 'atLeast'}"/>`
+      + `<w:ind w:left="${left}"${rule ? ` w:right="${Math.max(0, twips(margin.end - rule.right))}"` : ''} w:firstLine="${Math.max(0, first)}"/>`
       + `<w:jc w:val="${align}"/>`
-      + `</w:pPr>${runs.map((run) => runXml({ ...run, isTab: isLeader(run) })).join('')}</w:p>`;
+      + `</w:pPr>${runs.map((run) => runXml({ ...run, isTab: isLeader(run) || run.tab })).join('')}</w:p>`;
   }
 
   function tableXml({ rows, columns, bordered }, margin) {
@@ -154,7 +159,8 @@
     const boxes = elements.map((element) => {
       if (element.type === 'table') return { x: element.columns[0].x, right: element.columns.at(-1).right, top: element.top };
       if (element.type === 'image') return element;
-      return { x: element.indent, right: Math.max(...element.lines.map((line) => line.right)), top: element.top };
+      // En un texto corrido manda el margen de la columna, no una mancha que lo pase.
+      return { x: element.indent, right: element.isProse ? element.right : Math.max(...element.lines.map((line) => line.right)), top: element.top };
     });
     const clamp = (value, max) => Math.max(0, Math.min(value, max));
     const end = Math.max(...boxes.map((box) => box.right));
@@ -186,6 +192,7 @@
 
   /** Lo que ocupará un elemento en Word, sin el espacio previo. */
   function heightInWord(element) {
+    if (element.isExact) return element.lines.length * element.lineHeight;
     if (element.type === 'paragraph') return element.lines.length * Math.max(element.lineHeight, sizeOf(element.runs) * 1.2);
     if (element.type === 'image') return element.bottom - element.top;
     // Cada fila: su línea más alta y 1 punto por encima y por debajo.
