@@ -765,6 +765,9 @@
 
   /** Trozos de un sello o un escudo leídos como letras sueltas junto al texto. */
   function dropStains(lines, drawings) {
+    const heightOf = (words) => medianOf(words.map(({ bbox }) => bbox.y1 - bbox.y0));
+    const common = heightOf(lines.flatMap(({ words }) => words));
+    const isStain = (words) => !words.some(({ text }) => /\d/.test(text)) && ((lettersIn(words) <= 2 && words.every(({ confidence }) => confidence < 60)) || (lettersIn(words) <= 3 && heightOf(words) < common * 0.65));
     return lines.map((line) => {
       const words = line.words.filter(({ text, bbox, confidence }) => {
         const [x, y] = [(bbox.x0 + bbox.x1) / 2, (bbox.y0 + bbox.y1) / 2];
@@ -772,7 +775,15 @@
         return !(isOver && confidence < 85 && text.replace(/[^\p{L}\p{N}]/gu, '').length <= 3);
       });
       return { ...line, words };
-    }).filter(({ words }) => words.length && !(lettersIn(words) <= 2 && words.every(({ text, confidence }) => confidence < 60 && !/\d/.test(text))));
+    }).filter(({ words }) => words.length && !isStain(words));
+  }
+
+  /** Un renglón que solo repite, en el mismo sitio, algo del renglón de al lado se leyó dos veces. */
+  function dropEchoes(lines) {
+    const height = medianOf(lines.flatMap(({ words }) => words.map(({ bbox }) => bbox.y1 - bbox.y0)));
+    const keyOf = ({ text }) => text.replace(/[^\p{L}\p{N}]/gu, '');
+    const isSame = (a, b) => keyOf(a).length > 5 && keyOf(a) === keyOf(b) && Math.abs(a.bbox.x0 - b.bbox.x0) < height * 2 && Math.abs(a.bbox.y0 - b.bbox.y0) < height * 1.6;
+    return lines.filter((line) => line.words.length > 2 || !line.words.every((word) => lines.some((other) => other.words.length > line.words.length && other.words.some((some) => isSame(word, some)))));
   }
 
   /** Marca las palabras subrayadas: llevan una raya justo debajo, casi de lado a lado. */
@@ -1277,7 +1288,7 @@
     if (column) best.lines = trimMargins(best.lines, column);
     best.lines = Caja.fixReading(best.lines, best.isProse);
     Object.assign(best, findDrawings(best, best.lines, column));
-    if (column) best.lines = dropStains(best.lines, best.drawings);
+    if (column) best.lines = dropEchoes(dropStains(best.lines, best.drawings));
     markUnderlines(best, best.lines);
     if (!column || !pitch) markBold(best, best.lines, Boolean(column)); // En la máquina de escribir, el grosor es la fuerza del golpe
     best.lines = addLeaders(best.lines, best.leaders);

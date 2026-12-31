@@ -66,6 +66,140 @@
 
   const isLeader = ({ font, text }) => Boolean(font.leader && text.trim());
 
+  // --- Escaneos de texto corrido: que queden en orden --------------------------
+  // La hoja pudo entrar al escáner chueca o corrida. En Word, el texto va derecho, con los
+  // mismos márgenes en todas las hojas y cada renglón termina donde terminaba en el papel.
+
+  const medianOf = (values) => [...values].sort((a, b) => a - b)[values.length >> 1];
+  const isBodyRun = ({ font }) => !font.leader && Math.abs(font.tracking || 0) <= 0.6;
+
+  /** Palabras de un párrafo, con su ancho sin separación de letras, y cuáles empezaban renglón. */
+  function wordsOf({ lines }, size) {
+    const words = [];
+    const starts = [];
+    let isOpen = false; // La última palabra sigue
+    for (const { runs } of lines) {
+      const joins = isOpen && /\p{Ll}-$/u.test(words.at(-1).text) && /^\p{Ll}/u.test(runs[0].text);
+      if (words.length && !joins) { isOpen = false; starts.push(words.length); }
+      for (const run of runs.filter((item) => !isLeader(item))) {
+        const { family, bold, tracking } = run.font;
+        for (const text of run.text.match(/\s+|[^\s-]*-+|[^\s-]+/g) || []) {
+          const width = Caja.textWidthIn(family, text, bold) * size + (isBodyRun(run) ? 0 : tracking * text.length);
+          const letters = isBodyRun(run) ? text.length : 0;
+          if (!text.trim()) {
+            if (words.length) Object.assign(words.at(-1), { gap: width, gapLetters: letters });
+            isOpen = false;
+          } else if (isOpen && !words.at(-1).text.endsWith('-')) {
+            const last = words.at(-1);
+            Object.assign(last, { text: last.text + text, width: last.width + width, letters: last.letters + letters });
+          } else {
+            if (isOpen) Object.assign(words.at(-1), { gap: 0, gapLetters: 0 });
+            words.push({ text, width, letters, gap: Caja.textWidthIn(family, ' ', bold) * size, gapLetters: 1 });
+            isOpen = true;
+          }
+        }
+      }
+    }
+    return { words, starts: starts.filter((start) => start < words.length) };
+  }
+
+  /** Cuántos renglones empezarían en Word con la misma palabra que en el papel. */
+  function sameBreaks({ words, starts }, width, tracking) {
+    const wanted = new Set(starts);
+    let count = 0;
+    let x = 0;
+    words.forEach((word, i) => {
+      const own = word.width + word.letters * tracking;
+      if (x && x + own > width) { x = 0; count += wanted.has(i) ? 1 : -1; }
+      x += own + word.gap + word.gapLetters * tracking;
+    });
+    return count;
+  }
+
+  /** De las separaciones que mejor respetan los renglones, la más holgada; a igual holgura, la más cercana a `usual`. */
+  function bestTracking(texts, width, options, usual) {
+    const scores = options.map((tracking) => texts.reduce((sum, text) => sum + sameBreaks(text, width, tracking), 0));
+    const top = Math.max(...scores);
+    const roomOf = (i) => { let room = 0; while (scores[i - room - 1] === top && scores[i + room + 1] === top) room += 1; return room; };
+    const best = options.map((tracking, i) => ({ tracking, i })).filter(({ i }) => scores[i] === top)
+      .sort((a, b) => roomOf(b.i) - roomOf(a.i) || Math.abs(a.tracking - usual) - Math.abs(b.tracking - usual))[0];
+    return { tracking: best.tracking, score: top };
+  }
+
+  const steps = (from, to) => Array.from({ length: Math.round((to - from) * 20) + 1 }, (_, i) => Math.round((from + i / 20) * 100) / 100);
+
+  function moveElement(element, move) {
+    const shift = (item) => Object.fromEntries(Object.entries(item).map(([key, value]) => [key, ['x', 'right', 'indent'].includes(key) && Number.isFinite(value) ? value + move : value]));
+    if (element.type === 'image') return shift(element);
+    return {
+      ...shift(element), runs: element.runs.map(shift), lines: element.lines.map((line) => ({ ...shift(line), runs: line.runs.map(shift) })),
+      ...(element.rule && { rule: shift(element.rule) }),
+    };
+  }
+
+  /** Margen izquierdo de cada hoja: el mismo en todas, o alternado si están impresas por las dos caras. */
+  function evenMargins(sheets, width) {
+    const groups = [];
+    for (const sheet of sheets) {
+      const group = groups.find((some) => Math.abs(some[0].left - sheet.left) < 20 && some[0].page.width === sheet.page.width);
+      if (group) group.push(sheet); else groups.push([sheet]);
+    }
+    const fit = (left, page) => Math.max(Math.min(MIN_MARGIN, (page.width - width) / 2), Math.min(left, page.width - width - Math.min(MIN_MARGIN, (page.width - width) / 2)));
+    for (const group of groups) group.left = fit(medianOf(group.map(({ left }) => left)), group[0].page);
+    if (groups.length === 2 && groups[0][0].page.width === groups[1][0].page.width) {
+      const other = groups[0][0].page.width - width - groups[1].left;
+      if (Math.abs(groups[0].left - other) < 25) {
+        groups[0].left = (groups[0].left + other) / 2;
+        groups[1].left = groups[0][0].page.width - width - groups[0].left;
+      }
+    }
+    for (const group of groups) for (const sheet of group) sheet.newLeft = group.left;
+  }
+
+  const MIN_MARGIN = 25; // Casi un centímetro: menos no lo imprimen todas las impresoras
+
+  function tidyScans(pages) {
+    const sheets = pages.map((page, index) => {
+      const body = page.isFramed || page.elements.some(({ type }) => type === 'table') ? [] : page.elements.filter(({ isExact }) => isExact);
+      const lines = body.flatMap((element) => element.lines);
+      if (lines.length < 10) return null;
+      const left = medianOf(lines.map(({ x }) => x));
+      return { page, index, body, left, width: body[0].right - left, size: lines[0].size, letters: lines.length };
+    }).filter(Boolean);
+    if (!sheets.length) return pages;
+    // Hojas del mismo documento: igual letra, igual ancho e igual distancia entre renglones.
+    const main = sheets.reduce((a, b) => (b.letters > a.letters ? b : a));
+    const alike = sheets.filter(({ width, size }) => Math.abs(width / main.width - 1) < 0.04 && Math.abs(size - main.size) <= 1);
+    const width = medianOf(alike.map((sheet) => sheet.width));
+    const { size } = main;
+    const lineHeight = medianOf(alike.flatMap(({ body }) => body.map((element) => element.lineHeight)));
+    evenMargins(alike, width);
+
+    const usual = medianOf(main.body.flatMap(({ runs }) => runs.filter(isBodyRun).map(({ font }) => font.tracking || 0)));
+    const texts = new Map(alike.flatMap(({ body }) => body.filter(({ lines }) => lines.length > 1).map((element) => [element, wordsOf(element, size)])));
+    const common = bestTracking([...texts.values()], width, steps(-0.6, 0.6), usual).tracking;
+
+    const result = [...pages];
+    for (const { page, index, body, left, newLeft } of alike) {
+      const elements = page.elements.map((element) => {
+        const moved = moveElement(element, newLeft - left);
+        if (!body.includes(element)) return moved;
+        const text = texts.get(element);
+        const score = text && sameBreaks(text, width, common);
+        // Un párrafo que no cuadra se ajusta un poco él solo; a la vista no se nota.
+        const near = score < text?.starts.length && bestTracking([text], width, steps(common - 0.15, common + 0.15), common);
+        const tracking = near && near.score > score ? near.tracking : common;
+        const isFlush = Math.abs(moved.indent - newLeft) < size;
+        return {
+          ...moved, lineHeight, right: newLeft + width, ...(isFlush && { indent: newLeft, firstIndent: moved.firstIndent < size * 0.6 ? 0 : moved.firstIndent }),
+          runs: moved.runs.map((run) => ({ ...run, size: Math.abs(run.size - element.lines[0].size) < 0.1 ? size : run.size, font: isBodyRun(run) || isLeader(run) ? { ...run.font, tracking } : run.font })),
+        };
+      });
+      result[index] = { ...page, elements, isTidy: true };
+    }
+    return result;
+  }
+
   /** Tabuladores que llenan de guiones («- - - -») los huecos que los llevaban, a cualquier ancho. */
   function tabsXml({ runs, right }, margin) {
     const leaders = runs.filter((run) => isLeader(run) || run.tab);
@@ -76,7 +210,11 @@
       const next = leaders[i + 1];
       if (leader === last) return ['right', Math.abs(margin.end - right) < 30 ? margin.end : Math.max(right, leader.right)];
       // Un título entre dos tiras de guiones va centrado entre ellas.
-      if (leader === runs[0] && next === last) return ['center', (leader.right + next.x) / 2];
+      if (leader === runs[0] && next === last) {
+        const center = (leader.right + next.x) / 2;
+        const middle = (margin.left + margin.end) / 2;
+        return ['center', Math.abs(center - middle) < (margin.end - margin.left) * 0.06 ? middle : center];
+      }
       return ['left', leader.right];
     });
     return `<w:tabs>${stops.map(([kind, at, fill = 'hyphen']) => `<w:tab w:val="${kind}" w:leader="${fill}" w:pos="${Math.max(1, twips(at - margin.left))}"/>`).join('')}</w:tabs>`;
@@ -155,7 +293,7 @@
   }
 
   /** Márgenes según el contenido, para que cada página de Word calce con la del PDF. */
-  function pageMargins({ width, height, elements }) {
+  function pageMargins({ width, height, elements, isTidy }) {
     const boxes = elements.map((element) => {
       if (element.type === 'table') return { x: element.columns[0].x, right: element.columns.at(-1).right, top: element.top };
       if (element.type === 'image') return element;
@@ -168,7 +306,7 @@
       end,
       left: clamp(Math.min(...boxes.map((box) => box.x)), width * 0.3),
       // Un poco de holgura: las fuentes de Word pueden ser algo más anchas.
-      right: clamp(width - end - 4, width * 0.3),
+      right: clamp(width - end - (isTidy ? 0 : 4), width * 0.3),
       top: clamp(Math.min(...boxes.map((box) => box.top)), height * 0.3),
       bottom: Math.min(18, height * 0.03),
     };
@@ -213,6 +351,7 @@
     const maxSpace = floating.length ? page.height : 60; // El texto debe calzar con lo que va suelto
     let cursor = margin.top + (floating.length ? 1 : 0); // Altura a la que Word va colocando lo siguiente
     let previousTop = 0;
+    let above = null;
     const body = floatingXml(floating, addImage, margin) + elements.map((element) => {
       if (element.top < previousTop) cursor = element.top; // Empieza otra columna
       previousTop = element.top;
@@ -220,7 +359,14 @@
       const wanted = element.type === 'paragraph' ? element.bottom + sizeOf(element.runs) * DESCENT - height : element.top;
       // Lo último de la hoja (un pie, un número) no debe pasar a una página nueva.
       const room = page.height - margin.bottom - 18 - height - cursor;
-      const space = Math.max(0, Math.min(maxSpace, wanted - cursor, room));
+      let gap = wanted - cursor;
+      // Entre renglones seguidos de una escritura no hay huecos: los que se miden son de la hoja chueca.
+      if (page.isTidy && element.isExact && above?.isExact) {
+        gap = element.lines[0].baseline - above.bottom - element.lineHeight;
+        if (gap < element.lineHeight * 0.6) gap = 0;
+      }
+      above = element;
+      const space = Math.max(0, Math.min(maxSpace, gap, room));
       cursor += space + height;
       if (element.type === 'table') return spacerXml(space) + tableXml(element, margin);
       if (element.type === 'image') return spacerXml(space) + imageXml(element, addImage(element.blob), margin, page);
@@ -241,7 +387,7 @@
     const zip = new JSZip();
     const images = [];
     const addImage = (blob) => images.push(blob);
-    const body = pages.map((page, i) => pageXml(page, addImage, i === pages.length - 1)).join('');
+    const body = tidyScans(pages).map((page, i) => pageXml(page, addImage, i === pages.length - 1)).join('');
 
     zip.file('[Content_Types].xml', `${HEADER}<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">`
       + '<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>'

@@ -978,12 +978,13 @@
   }
 
   /** Las rayas para rellenar de un formulario vuelven al texto como «____». */
-  function addBlanks(lines, horizontal) {
+  function addBlanks(lines, horizontal, isProse) {
     for (const line of lines) {
       const pieces = [...line].sort((a, b) => a.x - b.x);
       const { size, font, baseline } = pieces[0];
       const strokes = horizontal.filter(({ position, from, to }) => position > baseline - size * 0.3 && position < baseline + size * 0.5
-        && pieces.some((piece) => piece.right > from - size * 4 && piece.x < to + size * 4));
+        && pieces.some((piece) => piece.right > from - size * 4 && piece.x < to + size * 4)
+        && !(isProse && to - from < size * 4)); // Junto a un escudo, una rayita es parte de él
       // Si alguna pasa por debajo de palabras, es un subrayado o la línea de una tabla.
       const isRule = strokes.some(({ from, to }) => pieces.some((piece) => /[\p{L}\p{N}]/u.test(piece.text)
         && Math.min(piece.right, to) - Math.max(piece.x, from) > size * 0.5));
@@ -1246,7 +1247,7 @@
       lines = rest;
     }
     const isInTable = ({ position }) => tables.some(({ top, bottom }) => position > top - 4 && position < bottom + 4);
-    addBlanks(lines, [...found.faint.map(toPoints), ...horizontal].filter((line) => !used.has(line) && !isInTable(line)));
+    addBlanks(lines, [...found.faint.map(toPoints), ...horizontal].filter((line) => !used.has(line) && !isInTable(line)), found.isProse);
     const segments = lines.flatMap((pieces) => splitLine({ pieces })).sort((a, b) => a.baseline - b.baseline);
 
     const toBox = ({ x0, y0, x1, y1 }) => ({ x: x0 / scale, top: y0 / scale, right: x1 / scale, bottom: y1 / scale });

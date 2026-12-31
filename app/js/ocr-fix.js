@@ -117,7 +117,16 @@
         };
         const joined = { ...first, text: parts.map(({ text }) => text).join(''), bbox: box, symbols: [], confidence: Math.max(...parts.map(({ confidence }) => confidence)) };
         if (near.length) Object.assign(joined, { text: near[0] + last.text.match(/[^\p{L}]*$/u)[0], confidence: CHANGED });
-        return [...words.slice(0, start), joined, ...words.slice(start + count)];
+        // «C E R T I F I C O IC O:»: el final del título, leído otra vez.
+        const after = words.slice(start + count);
+        const again = after.findIndex(({ text }) => !/^\p{Lu}{1,2}\P{L}*$/u.test(text));
+        const echo = after.slice(0, again < 0 ? after.length : again);
+        const tail = plain(echo.map(({ text }) => text).join(''));
+        if (tail.length > 1 && plain(joined.text).endsWith(tail)) {
+          joined.text = joined.text.replace(/[^\p{L}]*$/u, '') + echo.at(-1).text.match(/[^\p{L}]*$/u)[0].replace(/(.)\1+$/, '$1');
+          after.splice(0, echo.length);
+        }
+        return [...words.slice(0, start), joined, ...after];
       }
     }
     return words;
