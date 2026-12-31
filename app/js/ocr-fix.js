@@ -239,6 +239,216 @@
     }
   }
 
+  const lettersOf = (text) => text.replace(/[^\p{L}]/gu, '');
+
+  /** «Novecientos» escrita como se leyó: en mayúsculas, con inicial o en minúsculas. */
+  function dress(word, read) {
+    const letters = lettersOf(read);
+    const capitals = (letters.match(/\p{Lu}/gu) || []).length;
+    if (letters.length > 1 && capitals > letters.length * 0.6) {
+      const text = word.toUpperCase();
+      return /[ÁÉÍÓÚ]/.test(read) ? text : text.normalize('NFD').replace(/\u0301/g, '').normalize('NFC');
+    }
+    return /^\p{Lu}/u.test(letters) ? word[0].toUpperCase() + word.slice(1) : word;
+  }
+
+  /** ¿Solo cambian letras que se confunden entre sí? En un nombre no se acepta otra cosa: «LUCIA» no es «LUCIO». */
+  const isLookalike = (read, word) => read.length === word.length && [...read].every((char, i) => Caja.swapCost(char, word[i]) <= 0.45)
+    && Caja.swapCost(read.at(-1), word.at(-1)) <= (/[aeiou]/.test(word.at(-1)) ? 0.12 : 0.45);
+
+  /**
+   * La palabra que de verdad pone donde se leyó `core`, o null si no está claro.
+   * Devuelve { text, isSure, hasComma }.
+   */
+  function guessWord(core, confidence, extra, isWorn = true) {
+    const size = core.length;
+    // En una hoja que se lee bien, casi todo lo raro es así de verdad: solo se cambian letras muy parecidas.
+    if (!isWorn) {
+      if (size < 5 || confidence >= 90 || /^\p{Lu}/u.test(core) || Caja.isWord(core)) return null;
+      const [best, second] = Caja.similarWords(core, 0.8, extra);
+      if (!best || best.cost > 0.35 || (second && second.cost - best.cost < 0.3) || !isLookalike(core, best.text)) return null;
+      return { text: dress(best.text, core), isSure: false, hasComma: false };
+    }
+    const isName = /^\p{Lu}/u.test(core);
+    // Una palabra corta y rara casi siempre es otra mal leída: «ol», «doa», «tros».
+    const known = size > 4 || isName ? Caja.isWord(core) : Caja.isCommon(core);
+    if (known && (confidence >= 85 || size < 3 || isName)) return null;
+    if (confidence >= 90 && Caja.isWord(core)) return null;
+    const limit = known ? 0.2 : Math.min(2.2, isName ? size * 0.13 + 0.1 : confidence >= 88 && size > 4 ? size * 0.1 + 0.05 : size * 0.2 + 0.1);
+    // Una palabra corta se parece a muchas rarísimas: solo cuentan las corrientes.
+    const [best, second] = Caja.similarWords(core, limit + 0.3, extra).filter(({ text }) => size > 4 || Caja.isCommon(text));
+    if (!best || best.cost > limit || best.text === core.toLowerCase()) return null;
+    if ((known || size < 5) && !Caja.isCommon(best.text)) return null;
+    const isExtra = extra.some(([word]) => word === best.text);
+    if (isName && !isExtra && !Caja.isCommon(best.text) && !(Caja.isGivenName(best.text) && best.cost < size * 0.1) && !isLookalike(core, best.text)) return null;
+    const gap = (second?.cost ?? limit + 0.3) - best.cost;
+    if (gap < 0.12) return null;
+    const hasComma = best.text.length < size && /[ygozrs]$/i.test(core) && best.text.at(-1) !== core.at(-1).toLowerCase() && !(/s$/i.test(core) && confidence >= 85);
+    return { text: dress(best.text, core), isSure: !known && size >= 5 && best.cost <= size * 0.09 && gap >= 0.25, hasComma };
+  }
+
+  const UNITS = 'cero uno dos tres cuatro cinco seis siete ocho nueve diez once doce trece catorce quince dieciséis diecisiete dieciocho diecinueve veinte veintiuno veintidós veintitrés veinticuatro veinticinco veintiséis veintisiete veintiocho veintinueve'.split(' ');
+  const TENS = '- - - treinta cuarenta cincuenta sesenta setenta ochenta noventa'.split(' ');
+  const HUNDREDS = '- ciento doscientos trescientos cuatrocientos quinientos seiscientos setecientos ochocientos novecientos'.split(' ');
+
+  /** 1976 -> ['mil', 'novecientos', 'setenta', 'y', 'seis'] */
+  function spell(number) {
+    if (number >= 1000) return [...(number >= 2000 ? spell(Math.floor(number / 1000)) : []), 'mil', ...(number % 1000 ? spell(number % 1000) : [])];
+    if (number === 100) return ['cien'];
+    if (number > 100) return [HUNDREDS[Math.floor(number / 100)], ...(number % 100 ? spell(number % 100) : [])];
+    if (number < 30) return [UNITS[number]];
+    return [TENS[Math.floor(number / 10)], ...(number % 10 ? ['y', UNITS[number % 10]] : [])];
+  }
+
+  /** «(16) diectadia»: la cifra entre paréntesis dice qué palabras siguen. */
+  function fixNumbers(lines) {
+    lines.forEach((line, n) => {
+      const isText = ({ text, leader }) => !leader && /[\p{L}\p{N}]/u.test(text);
+      const next = (lines[n + 1]?.words || []).filter(isText);
+      const words = line.words.filter(isText);
+      words.forEach((word, i) => {
+        const [, digits, glued] = word.text.match(/^[({]?(\d{1,5})\)([\p{L}]*)$/u) || [];
+        if (!digits || Number(digits) > 99999) return;
+        const after = [...(glued ? [word] : []), ...words.slice(i + 1), ...next];
+        const wanted = spell(Number(digits));
+        const cores = wanted.map((_, k) => lettersOf(k === 0 && glued ? glued : after[k]?.text || ''));
+        // La última del renglón puede venir partida: «veinticin-» y «co».
+        const last = words.at(-1);
+        if (wanted.some((text, k) => after[k] === last && cores[k].length < text.length - 1)) return;
+        const costs = wanted.map((text, k) => (cores[k] ? Caja.wordCost(cores[k], text) / Math.max(3, text.length) : 9));
+        // Si casi todas cuadran, las demás también son lo que dice la cifra.
+        const fits = costs.filter((cost) => cost < 0.3).length;
+        const isLong = wanted.length > 2 && fits >= wanted.length - 1;
+        if (!costs.every((cost) => cost < 0.36 || (isLong && cost < 0.6))) return;
+        wanted.forEach((text, k) => {
+          if (lettersOf(after[k].text).toLowerCase() === text) { after[k].isNumber = true; return; }
+          const prefix = k === 0 && glued ? word.text.slice(0, word.text.indexOf(')') + 1) + ' ' : '';
+          const tail = after[k].text.match(/[.,:;-]+$/)?.[0] || (/^[ygp]$/i.test(cores[k].at(-1)) && cores[k].length > text.length ? ',' : '');
+          after[k].text = prefix + text + tail;
+          after[k].isNumber = true;
+          after[k].confidence = Math.max(after[k].confidence, 80);
+        });
+      });
+    });
+  }
+
+  /** «veintt» al final de un renglón y «cinco» al empezar el siguiente: una sola palabra partida. */
+  function joinBroken(lines, extra) {
+    const split = (text) => text.match(/^([^\p{L}]*)(\p{L}+)([^\p{L}]*)$/u) || [];
+    for (let i = 0; i < lines.length - 1; i += 1) {
+      const last = lines[i].words.filter(({ text, leader }) => !leader && !/^[^\p{L}\p{N}]+$/u.test(text)).at(-1);
+      const first = lines[i + 1].words[0];
+      if (!last || !first || last === first || first.leader) continue;
+      const [, before, start, dash] = split(last.text);
+      const [, lead, end, after] = split(first.text);
+      if (!start || !end || start.length < 2 || end.length < 2 || lead || /[.,:;)]/.test(dash)) continue;
+      const isCapital = (text) => text === text.toUpperCase();
+      if (/^\p{Lu}/u.test(end) && !(isCapital(start) && isCapital(end))) continue;
+      if (Caja.isCommon(start) && Caja.isCommon(end)) continue;
+      const whole = start + end;
+      const isWhole = Caja.isWord(whole) || extra.some(([word]) => word === whole.toLowerCase());
+      if (whole.length < 4 || (whole.length < 5 && !Caja.isCommon(whole))) continue;
+      if (isWhole && !dash && Caja.isWord(start) && Caja.isWord(end) && !(Caja.isCommon(whole) && end.length < 4)) continue;
+      let text = whole;
+      if (!isWhole) {
+        // Si lo del renglón siguiente ya se entiende solo, no es la mitad de otra palabra.
+        const isAlone = (text) => Caja.isWord(text) || Boolean(guessWord(text, 80, extra));
+        const isLoose = !(Caja.isCommon(start) && isAlone(end)) && (!Caja.isWord(start) || !Caja.isWord(end));
+        const guess = isLoose && guessWord(whole, Math.min(last.confidence, first.confidence, 80), extra);
+        if (!guess) continue;
+        text = guess.text;
+        if (!guess.isSure) for (const word of [last, first]) word.confidence = Math.min(word.confidence, CHANGED);
+      }
+      const at = Math.max(1, Math.min(text.length - 1, text.toLowerCase().endsWith(end.toLowerCase()) ? text.length - end.length : start.length));
+      last.text = `${before}${text.slice(0, at)}-`;
+      first.text = text.slice(at) + after;
+      last.isBroken = true;
+      first.isBroken = true;
+      // Los guiones que rellenaban ese renglón ya no hacen falta.
+      lines[i].words = lines[i].words.slice(0, lines[i].words.indexOf(last) + 1);
+    }
+  }
+
+  /** Corrige con el vocabulario las palabras que no existen; las que no se aclaran quedan marcadas. */
+  function fixWords(lines) {
+    const allWords = () => lines.flatMap((line) => line.words).filter(({ leader }) => !leader);
+    let words = allWords();
+    const cores = words.map(({ text }) => lettersOf(text)).filter((text) => text.length > 3);
+    // Un documento en otro idioma, o casi sin palabras, no se toca.
+    const linking = words.filter(({ text }) => /^(el|la|los|las|del|en|y|con|una)$/i.test(lettersOf(text))).length;
+    if (linking < words.length * 0.06) return;
+    const strange = cores.filter((core) => !Caja.isWord(core) && !Caja.isGivenName(core)).length / cores.length;
+    if (cores.length < 8 || strange > 0.65) return;
+    const isWorn = strange > 0.16;
+    // Los nombres propios no están en el vocabulario, pero se repiten en la hoja.
+    const counts = new Map();
+    for (const { text, confidence } of words) {
+      const core = lettersOf(text);
+      if (core.length > 4 && /^\p{Lu}/u.test(core) && confidence > 80) counts.set(core.toLowerCase(), (counts.get(core.toLowerCase()) || 0) + 1);
+    }
+    if (isWorn) {
+      // Motas y restos de sellos leídos como una o dos letras. Al principio y al final puede ser media palabra.
+      for (const line of lines) {
+        line.words = line.words.filter(({ text, confidence, leader }, i, { length }) => {
+          const core = lettersOf(text);
+          if (leader || /\d/.test(text) || core.length > 2 || confidence >= 75 || /^[-=—.,()]+$/.test(text)) return true;
+          return Boolean(core) && (Caja.isCommon(core) || ((i === 0 || i === length - 1) && core.length === 2 && confidence >= 40));
+        });
+      }
+      // Un renglón que se queda en una o dos letras sueltas era una mota, no texto.
+      for (const line of lines) {
+        const text = line.words.map((word) => word.text).join('');
+        if (!line.words.some(({ leader, confidence }) => leader || confidence >= 90) && !/\d/.test(text) && lettersOf(text).length < 4) line.words = [];
+      }
+      words = allWords();
+    }
+    const extra = [...counts].filter(([, count]) => count > 1).map(([word]) => [word, 0.15]);
+    fixNumbers(lines);
+    if (isWorn) joinBroken(lines, extra);
+    // Media palabra que no se pudo unir: mejor como se leyó que cambiada por otra.
+    const halves = new Set(lines.flatMap((line) => {
+      const texts = line.words.filter(({ text, leader }) => !leader && /\p{L}/u.test(text));
+      return [texts[0], texts.at(-1)].filter((word) => word && lettersOf(word.text).length < 5);
+    }));
+    words.forEach((word, n) => {
+      if (word.isBroken || word.isNumber || (halves.has(word) && word.text !== 'al')) return;
+      // «en al punto»: después de una preposición, «al» es «el».
+      if (isWorn && /^al$/.test(word.text) && /^(en|por|con|para|sobre|ante|de)$/i.test(words[n - 1]?.text)) word.text = 'el';
+      // En español, después de «qu» solo van «e» o «i».
+      if (/\p{L}{3}qu[tlj1]$/u.test(lettersOf(word.text)) && !Caja.isWord(lettersOf(word.text))) word.text = word.text.replace(/qu[tlj1](?=[^\p{L}]*$)/u, 'qui');
+      // «doña HARTA»: después del tratamiento va un nombre.
+      const title = plain(lettersOf(words[n - 1]?.text || ''));
+      if (isWorn && /^(don|dona|senor|senora|senorita)$/i.test(title) && /^\p{Lu}{4,}$/u.test(lettersOf(word.text)) && !Caja.isGivenName(lettersOf(word.text))) {
+        const core = lettersOf(word.text);
+        const [name, other] = Caja.similarWords(core, core.length * 0.14 + 0.3, extra).filter(({ text }) => Caja.isGivenName(text));
+        // «HARTA» puede ser MARTA o MARIA: un nombre no se adivina, se deja marcado.
+        if (other && other.cost - name.cost < 0.45) { word.confidence = Math.min(word.confidence, CHANGED); return; }
+        if (name && name.cost <= core.length * 0.14 && isLookalike(core, name.text)) { word.text = word.text.replace(core, dress(name.text, core)); word.confidence = Math.min(word.confidence, CHANGED); return; }
+      }
+      const parts = word.text.split(/(?<=\p{L}{2})([.,;:'’]+)(?=\p{L}{2})/u); // «hermano,don»
+      let isDoubtful = false;
+      let isSure = false;
+      const fixed = parts.map((part, i) => {
+        if (i % 2) return /[,'’]/.test(part) ? ', ' : `${part} `;
+        const [, before, core, after] = part.match(/^([^\p{L}\d¢]*)(.*?)([^\p{L}\d]*)$/u);
+        const letters = lettersOf(core).length;
+        if (!letters || /[()\/$%@-]/.test(core) || letters < core.length * 0.6 || /^[IVXLCM]+$/.test(core) || (letters < core.length && letters < 3)) return part;
+        if (core.length < 2) return part;
+        const guess = guessWord(core.replace('¢', 'c'), word.confidence, extra, isWorn);
+        if (!guess) {
+          if (isWorn && core.length > 3 && /^\p{Ll}/u.test(core) && word.confidence < 90 && !Caja.isWord(core)) isDoubtful = true;
+          return part;
+        }
+        if (guess.isSure) isSure = true; else isDoubtful = true;
+        return before + guess.text + (guess.hasComma && !after ? ',' : after);
+      });
+      word.text = fixed.join('');
+      // Una palabra larga y corriente no sale así por casualidad: no hace falta revisarla.
+      if (isWorn && !isDoubtful && word.confidence >= 30 && lettersOf(word.text).length > 4 && !/\d/.test(word.text) && Caja.isCommon(lettersOf(word.text))) isSure = true;
+      if (isDoubtful) word.confidence = Math.min(word.confidence, CHANGED); else if (isSure) word.confidence = Math.max(word.confidence, 80);
+    });
+  }
+
   /** Repasa los renglones leídos de una hoja. `isProse`: es un texto corrido, como una escritura. */
   function fixReading(lines, isProse) {
     const all = lines.flatMap(({ words }) => words);
@@ -248,7 +458,7 @@
     for (const { text } of all) { const name = text.replace(/[.,:;]$/, ''); if (/^\p{Lu}{4,}$/u.test(name)) names.set(name, (names.get(name) || 0) + 1); }
     if (isProse) { for (const word of all) addSpace(word, names); fixAccents(all); }
     const known = new Set(all.map(({ text }) => text.replace(/[.,:;]$/, '')).filter((text) => /^\p{Lu}{9,}$/u.test(text)));
-    return lines.map((line) => {
+    const fixed = lines.map((line) => {
       const words = isProse ? joinSplit(joinTitle(line.words), known) : line.words;
       if (isProse && words.length === 1 && !TITLES.has(plain(words[0].text)) && TITLES.has(`${plain(words[0].text)}S`) && /^\p{Lu}{7,}$/u.test(words[0].text)) {
         // «A N T E C E D E N T E S»: la última letra separada se pierde. Queda marcada para revisarla.
@@ -271,6 +481,8 @@
       });
       return { ...line, words };
     });
+    if (isProse) fixWords(fixed); // Un recibo o una tabla llevan claves y marcas que no son palabras
+    return fixed.filter(({ words }) => words.length);
   }
 
   /** ¿Es una CURP o un RFC completo, con su dígito final correcto? */

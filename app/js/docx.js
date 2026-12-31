@@ -43,9 +43,9 @@
       + (font.tracking ? `<w:spacing w:val="${twips(font.tracking)}"/>` : '')
       + (stretch ? `<w:w w:val="${stretch}"/>` : '')
       + `<w:sz w:val="${halfPoints}"/><w:szCs w:val="${halfPoints}"/>`
-      + (font.needsReview && marksDoubts ? '<w:highlight w:val="yellow"/>' : '')
+      + (font.needsReview && marksDoubts && !isTab ? '<w:highlight w:val="yellow"/>' : '')
       + (font.underline ? '<w:u w:val="single"/>' : '')
-      + `</w:rPr>${isTab ? '<w:tab/>' : `<w:t xml:space="preserve">${escapeXml(text)}</w:t>`}</w:r>`;
+      + `</w:rPr>${isTab ? '<w:tab/>' : text.split('\n').map((part) => (part ? `<w:t xml:space="preserve">${escapeXml(part)}</w:t>` : '')).join('<w:br/>')}</w:r>`;
   }
 
   const ruler = document.createElement('canvas').getContext('2d');
@@ -189,8 +189,8 @@
     const lineHeight = medianOf(alike.flatMap(({ body }) => body.map((element) => element.lineHeight)));
 
     const usual = medianOf(main.body.flatMap(({ runs }) => runs.filter(isBodyRun).map(({ font }) => font.tracking || 0)));
-    const texts = new Map(alike.flatMap(({ body }) => body.filter(({ lines }) => lines.length > 1).map((element) => [element, wordsOf(element, size)])));
-    const common = bestTracking([...texts.values()], width, steps(-0.6, 0.6), usual).tracking;
+    const texts = new Map(alike.flatMap(({ body }) => body.filter(({ lines, keepsLines }) => lines.length > 1 && !keepsLines).map((element) => [element, wordsOf(element, size)])));
+    const common = texts.size ? bestTracking([...texts.values()], width, steps(-0.6, 0.6), usual).tracking : usual;
 
     const result = [...pages];
     for (const sheet of alike) {
@@ -236,18 +236,26 @@
     return `<w:tabs>${stops.map(([kind, at, fill = 'hyphen']) => `<w:tab w:val="${kind}" w:leader="${fill}" w:pos="${Math.max(1, twips(at - margin.left))}"/>`).join('')}</w:tabs>`;
   }
 
+  /** El hueco entre dos datos no se resalta en amarillo, solo las palabras. */
+  function splitGaps(run) {
+    if (!run.font?.needsReview || run.tab || !/ {2,}/.test(run.text)) return [run];
+    return run.text.split(/( {2,})/).filter(Boolean).map((text) => ({ ...run, text, ...(!text.trim() && { font: { ...run.font, needsReview: false } }) }));
+  }
+
   function paragraphXml(paragraph, spaceBefore, margin) {
     const { align, runs, lineHeight } = paragraph;
     const usesIndent = align === 'left' || align === 'both';
     const left = usesIndent ? Math.max(0, twips(paragraph.indent - margin.left)) : 0;
     const first = usesIndent ? twips(paragraph.firstIndent) : 0;
     const { rule, isExact } = paragraph;
+    // Un renglón de máquina que no cabe por una letra no debe bajar: puede salirse un poco del margen.
+    const slack = paragraph.keepsLines && !runs.some(isLeader) ? Math.max(0, (margin.right ?? 40) - 12) : 0;
     const border = rule ? `<w:pBdr><w:bottom w:val="single" w:sz="8" w:space="${Math.max(1, Math.min(20, Math.round(rule.gap - sizeOf(runs) * DESCENT)))}" w:color="444444"/></w:pBdr>` : '';
     return `<w:p><w:pPr>${border}${tabsXml(paragraph, margin)}`
       + `<w:spacing w:before="${twips(spaceBefore)}" w:after="0" w:line="${twips(lineHeight)}" w:lineRule="${isExact ? 'exact' : 'atLeast'}"/>`
-      + `<w:ind w:left="${left}"${rule ? ` w:right="${Math.max(0, twips(margin.end - rule.right))}"` : ''} w:firstLine="${Math.max(0, first)}"/>`
+      + `<w:ind w:left="${left}"${rule ? ` w:right="${Math.max(0, twips(margin.end - rule.right))}"` : slack ? ` w:right="${-twips(slack)}"` : ''} w:firstLine="${Math.max(0, first)}"/>`
       + `<w:jc w:val="${align}"/>`
-      + `</w:pPr>${runs.map((run) => runXml({ ...run, isTab: isLeader(run) || run.tab })).join('')}</w:p>`;
+      + `</w:pPr>${runs.flatMap(splitGaps).map((run) => runXml({ ...run, isTab: isLeader(run) || run.tab })).join('')}</w:p>`;
   }
 
   function tableXml({ rows, columns, bordered }, margin) {

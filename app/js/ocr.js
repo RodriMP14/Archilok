@@ -112,6 +112,7 @@
     const worker = new Worker(url);
     const languages = {};
     for (const name of LANGUAGES) languages[name] = await gunzip(decodeBase64(Caja.ocrLanguages[name]));
+    Caja.loadWords(languages.spa);
     await ask(worker, { wasm: decodeBase64(wasm), languages });
     URL.revokeObjectURL(url);
     return worker;
@@ -730,8 +731,16 @@
       .map((words) => ({ x0: Math.min(...words.map(({ bbox }) => bbox.x0)), x1: Math.max(...words.map(({ bbox }) => bbox.x1)) }));
     if (long.length < 10 || long.length < lines.filter(({ words }) => count(words) >= 10).length * 0.6) return null;
     const at = (values, part) => values.sort((a, b) => a - b)[Math.floor(values.length * part)];
-    const [x0, x1] = [at(long.map((line) => line.x0), 0.3), at(long.map((line) => line.x1), 0.7)];
-    return long.filter((line) => line.x1 - line.x0 > (x1 - x0) * 0.8).length > long.length * 0.6 ? { x0, x1 } : null;
+    let [x0, x1] = [at(long.map((line) => line.x0), 0.3), at(long.map((line) => line.x1), 0.7)];
+    // Si se coló un trozo de la hoja de al lado, el margen es donde de verdad empiezan casi todos los renglones.
+    const near = (x1 - x0) * 0.012;
+    const edge = (values) => values.map((value) => ({ value, count: values.filter((other) => Math.abs(other - value) < near).length })).reduce((a, b) => (b.count > a.count ? b : a));
+    const words = lines.flatMap((line) => line.words).filter(({ text, confidence }) => confidence >= 50 && /[\p{L}\p{N}]/u.test(text));
+    const start = edge(words.map(({ bbox }) => bbox.x0));
+    if (start.count > long.length * 0.35 && start.value > x0 + near && start.value < x0 + (x1 - x0) * 0.25) x0 = start.value;
+    const finish = edge(words.map(({ bbox }) => bbox.x1));
+    if (finish.count > long.length * 0.5 && finish.value < x1 - near && finish.value > x1 - (x1 - x0) * 0.25) x1 = finish.value;
+    return long.filter((line) => Math.min(line.x1, x1) - Math.max(line.x0, x0) > (x1 - x0) * 0.8).length > long.length * 0.6 ? { x0, x1 } : null;
   }
 
   /** ¿Se saltó renglones? En un texto corrido, un hueco con tanta tinta como los renglones leídos. */
@@ -1049,6 +1058,85 @@
     return chunks;
   }
 
+  // Otras formas de mirar una copia gastada: con la letra cursiva puesta derecha y con las motas más borrosas.
+  const LOOKS = [{ slant: 0.2, blur: 0 }, { slant: 0, blur: 2.5 }];
+
+  /** Lee la hoja entera con otro aspecto. Las medidas que devuelve son las de la hoja. */
+  async function readLook(worker, clean, { slant, blur }, onProgress) {
+    const canvas = document.createElement('canvas');
+    canvas.width = clean.width;
+    canvas.height = clean.height;
+    const context = canvas.getContext('2d');
+    context.fillStyle = '#fff';
+    context.fillRect(0, 0, canvas.width, canvas.height);
+    if (blur) context.filter = `blur(${blur}px)`;
+    const middle = clean.height / 2;
+    context.setTransform(1, 0, slant, 1, -slant * middle, 0);
+    context.drawImage(clean, 0, 0);
+    const result = await ask(worker, { image: await toPng(canvas), mode: '6' }, onProgress);
+    canvas.width = 0;
+    return linesOf(result).flatMap(({ words }) => words).filter(({ text }) => /[\p{L}\p{N}]/u.test(text)).map((word) => {
+      const shift = Math.round(slant * (middle - (word.bbox.y0 + word.bbox.y1) / 2));
+      const back = (item) => ({ ...item, bbox: { ...item.bbox, x0: item.bbox.x0 + shift, x1: item.bbox.x1 + shift } });
+      return { ...back(word), symbols: (word.symbols || []).map(back) };
+    });
+  }
+
+  /**
+   * Copia con motas: se lee varias veces y, palabra por palabra, gana la que más se repite,
+   * la más segura y la que existe en el vocabulario. No añade palabras que la primera no vio.
+   */
+  async function voteReadings(worker, clean, lines, onProgress) {
+    const known = (text) => {
+      const core = text.replace(/[^\p{L}]/gu, '');
+      if (/\d/.test(text)) return core ? 0 : 25;
+      if (Caja.isCommon(core)) return core.length > 1 ? 40 : 15;
+      return core.length > 3 && Caja.isWord(core) ? 28 : 0;
+    };
+    const plain = (some) => some.map(({ text }) => text).join('').replace(/[^\p{L}\p{N}]/gu, '').toLowerCase();
+    const spanOf = (some) => Math.max(...some.map(({ bbox }) => bbox.x1)) - Math.min(...some.map(({ bbox }) => bbox.x0));
+    const others = [];
+    for (const look of LOOKS) others.push(await readLook(worker, clean, look, onProgress));
+    const isSame = (a, b) => {
+      const middle = (b.y0 + b.y1) / 2;
+      return middle > a.y0 && middle < a.y1 && Math.min(a.x1, b.x1) - Math.max(a.x0, b.x0) > Math.min(a.x1 - a.x0, b.x1 - b.x0) * 0.3;
+    };
+    const usual = medianOf(lines.flatMap(({ words }) => words).map(({ bbox }) => bbox.y1 - bbox.y0));
+    return lines.map((line) => {
+      // Al empezar y al acabar un renglón puede haber media palabra: «es-» y «ta». Ahí no manda el vocabulario.
+      const texts = line.words.filter(({ text }) => /[\p{L}\p{N}]/u.test(text));
+      const ends = [texts[0], texts.at(-1)];
+      // Cada grupo es un sitio del renglón, con lo que vio ahí cada lectura.
+      let groups = line.words.map((word) => ({ readings: [[word], ...others.map(() => [])] }));
+      others.forEach((words, i) => {
+        for (const word of words) {
+          const hit = groups.filter(({ readings }) => readings[0].some(({ text, bbox }) => /[\p{L}\p{N}]/u.test(text) && bbox.y1 - bbox.y0 < usual * 1.8 && isSame(bbox, word.bbox)));
+          if (!hit.length || hit.length > 3) continue;
+          const joined = { readings: hit[0].readings.map((_, k) => hit.flatMap(({ readings }) => readings[k])) };
+          joined.readings[i + 1].push(word);
+          groups[groups.indexOf(hit[0])] = joined;
+          groups = groups.filter((group) => !hit.includes(group));
+        }
+      });
+      const words = groups.flatMap(({ readings }) => {
+        const options = readings.filter((some) => some.length);
+        if (options.length < 2) return readings[0];
+        const widest = Math.max(...options.map(spanOf));
+        const agree = (some) => options.filter((other) => plain(other) === plain(some)).length - 1;
+        const points = (some) => sureness(some) * 0.6 + agree(some) * 12 - (spanOf(some) < widest * 0.85 ? 25 : 0) + (some === readings[0] ? 3 : 0)
+          + (isEnd ? 0 : 1) * some.reduce((sum, { text }) => sum + text.length * known(text), 0) / some.reduce((sum, { text }) => sum + text.length, 0);
+        const isEnd = readings[0].some((word) => ends.includes(word)) && plain(readings[0]).length < 5;
+        const best = options.reduce((a, b) => (points(b) > points(a) ? b : a)).sort((a, b) => a.bbox.x0 - b.bbox.x0);
+        for (const word of best) {
+          if (agree(best)) word.isAgreed = true;
+          else if (/\d/.test(word.text)) word.confidence = Math.min(word.confidence, UNSURE);
+        }
+        return best;
+      });
+      return { ...line, words };
+    });
+  }
+
   /**
    * Segunda lectura de un texto corrido, trozo a trozo: se equivoca en palabras distintas.
    * Donde las dos coinciden, vale; donde no, una tercera lectura de cerca desempata.
@@ -1061,7 +1149,9 @@
     // Entre lecturas distintas pesa más la que da palabras que se repiten claras en la hoja.
     const seen = new Map();
     for (const { text, confidence } of lines.flatMap(({ words }) => words)) if (confidence >= 90) seen.set(coreOf(text), (seen.get(coreOf(text)) || 0) + 1);
-    const score = (some) => sureness(some) + (some.every(({ text }) => seen.get(coreOf(text)) > 1) ? 12 : 0);
+    // Y la que da palabras que existen: «novecientos» gana a «novectentos».
+    const exists = (text) => { const core = text.replace(/[^\p{L}]/gu, ''); return core.length > 2 && Caja.isWord(core); };
+    const score = (some) => sureness(some) + (some.every(({ text }) => seen.get(coreOf(text)) > 1) ? 12 : 0) + (some.filter(({ text }) => exists(text)).length / some.length) * 25;
     let left = MAX_TIES;
     for (const line of lines) {
       const tall = heightOf(line.words);
@@ -1237,12 +1327,13 @@
       const others = cutLeaders(linesOf(again), leaders);
       if (lettersOf(others) > lettersOf(lines)) { result = again; lines = others; }
     }
+    if (isBlock && findProse(lines)) lines = await voteReadings(worker, clean, lines, onProgress);
     const upright = lines.filter(isUpright);
     if (lettersOf(upright) > lettersOf(lines) * 0.5) {
-      if (column && !isTypewriter) await compareReadings(worker, clean, upright, onProgress);
+      if (column) await compareReadings(worker, clean, upright, onProgress);
       if (column) await rereadHeadings(worker, clean, found, upright, { column, leaders }, onProgress);
       await reread(worker, clean, upright, onProgress);
-      if (findProse(upright)) upright.push(...await readMissed(worker, clean, found, upright, onProgress));
+      if (!isBlock && findProse(upright)) upright.push(...await readMissed(worker, clean, found, upright, onProgress));
     }
     clean.width = 0;
     return {

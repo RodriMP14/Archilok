@@ -444,12 +444,17 @@
     const paragraphs = [];
     let current = null;
     let previous = null;
+    // En un texto corrido, todos los renglones van a la misma distancia, también a doble espacio.
+    const steps = rows.slice(1).map((row, i) => row.baseline - rows[i].baseline).sort((a, b) => a - b);
+    const sizes = rows.map(({ size }) => size).sort((a, b) => a - b);
+    const [pitch, common] = [steps[steps.length >> 1], sizes[sizes.length >> 1]];
+    const isWide = isProse && rows.length > 10 && pitch >= common * 1.6 && pitch < common * 2.4;
 
     for (const row of rows) {
       const [line] = row.cells;
       const step = previous ? row.baseline - previous.baseline : 0;
       const continues = current && previous
-        && step < row.size * 1.75
+        && step < (isWide ? pitch * 1.25 : row.size * 1.75)
         && Math.abs(line.size - previous.size) < previous.size * 0.12
         // Si la primera palabra cabía en la línea anterior, el salto era intencionado.
         && bounds.right - previous.right < Math.max(firstWordWidth(line) + line.size * 0.5, isProse ? width * 0.05 : 0)
@@ -469,23 +474,21 @@
       previous = line;
     }
 
-    // En un texto corrido, todos los renglones van a la misma distancia.
-    const steps = rows.slice(1).map((row, i) => row.baseline - rows[i].baseline).sort((a, b) => a - b);
-    const sizes = rows.map(({ size }) => size).sort((a, b) => a - b);
-    const [pitch, common] = [steps[steps.length >> 1], sizes[sizes.length >> 1]];
     for (const paragraph of paragraphs) {
       const { lines } = paragraph;
       paragraph.indent = Math.min(...lines.map((line) => line.x));
       paragraph.firstIndent = lines[0].x - paragraph.indent;
       paragraph.align = alignment(lines, bounds, width);
-      paragraph.runs = joinLines(lines);
+      // La máquina de escribir da siempre el mismo ancho: cada renglón acaba donde acababa en el papel.
+      paragraph.keepsLines = isProse && rows.length > 10 && lines.every((line) => line.runs.every(({ font }) => /^Courier/.test(font.family)));
+      paragraph.runs = joinLines(lines, paragraph.keepsLines);
       paragraph.right = bounds.right;
       paragraph.isProse = isProse;
       paragraph.lineHeight = lines.length > 1
         ? (lines.at(-1).baseline - lines[0].baseline) / (lines.length - 1)
         : lines[0].size * 1.2;
-      if (isProse && lines.length > 1) paragraph.align = 'both';
-      if (isProse && rows.length > 10 && pitch > common && pitch < common * 1.6 && lines.every(({ size }) => size === common)) Object.assign(paragraph, { lineHeight: pitch, isExact: true });
+      if (isProse && lines.length > 1) paragraph.align = paragraph.keepsLines ? 'left' : 'both';
+      if (isProse && rows.length > 10 && pitch > common && (isWide || pitch < common * 1.6) && lines.every(({ size }) => size === common)) Object.assign(paragraph, { lineHeight: pitch, isExact: true });
     }
     return paragraphs;
   }
@@ -508,14 +511,15 @@
     return 'left';
   }
 
-  function joinLines(lines) {
+  function joinLines(lines, keepsLines = false) {
     const runs = [];
     for (const line of lines) {
       const last = runs.at(-1);
       const [first] = line.runs;
       if (last) {
         const hyphenated = /[a-záéíóúüñ]-$/i.test(last.text) && /^[a-záéíóúüñ]/.test(first.text);
-        if (hyphenated) last.text = last.text.slice(0, -1);
+        if (keepsLines) last.text = `${last.text.trimEnd()}\n`;
+        else if (hyphenated) last.text = last.text.slice(0, -1);
         else if (!/\s$/.test(last.text)) last.text += ' ';
       }
       for (const run of line.runs) {

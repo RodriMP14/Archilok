@@ -3,7 +3,7 @@
  * Modo sin conexión cuando la app se sirve por http(s).
  * Al publicar cambios, sube VERSION para que los navegadores los descarguen.
  */
-const VERSION = '2.20.2';
+const VERSION = '2.21.0';
 const CACHE = `archilok-${VERSION}`;
 // Lo que pesa mucho (HEIC, lectura de escaneos, mejora de imágenes) se guarda la primera vez que se usa.
 const ASSETS = [
@@ -30,6 +30,7 @@ const ASSETS = [
   'js/pdf.js',
   'js/pdf-reader.js',
   'js/ocr.js',
+  'js/ocr-words.js',
   'js/ocr-fix.js',
   'js/pdf-layout.js',
   'js/watermark.js',
