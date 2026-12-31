@@ -128,8 +128,10 @@
 
   const steps = (from, to) => Array.from({ length: Math.round((to - from) * 20) + 1 }, (_, i) => Math.round((from + i / 20) * 100) / 100);
 
+  const MOVES = { x: 'x', right: 'x', indent: 'x', top: 'y', bottom: 'y', baseline: 'y' };
+
   function moveElement(element, move) {
-    const shift = (item) => Object.fromEntries(Object.entries(item).map(([key, value]) => [key, ['x', 'right', 'indent'].includes(key) && Number.isFinite(value) ? value + move : value]));
+    const shift = (item) => Object.fromEntries(Object.entries(item).map(([key, value]) => [key, MOVES[key] && Number.isFinite(value) ? value + move[MOVES[key]] : value]));
     if (element.type === 'image') return shift(element);
     return {
       ...shift(element), runs: element.runs.map(shift), lines: element.lines.map((line) => ({ ...shift(line), runs: line.runs.map(shift) })),
@@ -137,26 +139,38 @@
     };
   }
 
-  /** Margen izquierdo de cada hoja: el mismo en todas, o alternado si están impresas por las dos caras. */
-  function evenMargins(sheets, width) {
-    const groups = [];
-    for (const sheet of sheets) {
-      const group = groups.find((some) => Math.abs(some[0].left - sheet.left) < 20 && some[0].page.width === sheet.page.width);
-      if (group) group.push(sheet); else groups.push([sheet]);
-    }
-    const fit = (left, page) => Math.max(Math.min(MIN_MARGIN, (page.width - width) / 2), Math.min(left, page.width - width - Math.min(MIN_MARGIN, (page.width - width) / 2)));
-    for (const group of groups) group.left = fit(medianOf(group.map(({ left }) => left)), group[0].page);
-    if (groups.length === 2 && groups[0][0].page.width === groups[1][0].page.width) {
-      const other = groups[0][0].page.width - width - groups[1].left;
-      if (Math.abs(groups[0].left - other) < 25) {
-        groups[0].left = (groups[0].left + other) / 2;
-        groups[1].left = groups[0][0].page.width - width - groups[0].left;
-      }
-    }
-    for (const group of groups) for (const sheet of group) sheet.newLeft = group.left;
+  const MIN_MARGIN = 20; // Lo más cerca del borde que se deja un sello
+  const MIN_TOP = 28; // Un centímetro
+  const BESIDE = 4; // Entre un sello del margen y el texto
+
+  /** Un sello del margen se queda en el margen, reducido si no cabe; así no tapa el texto. */
+  function besideText(image, side, { left, right }, pageWidth) {
+    const width = image.right - image.x;
+    const room = (side === 'left' ? left : pageWidth - right) - BESIDE - MIN_MARGIN;
+    const scale = Math.max(0.6, Math.min(1, room / width));
+    const x = side === 'left' ? left - BESIDE - width * scale : right + BESIDE;
+    return { ...image, x, right: x + width * scale, bottom: image.top + (image.bottom - image.top) * scale };
   }
 
-  const MIN_MARGIN = 25; // Casi un centímetro: menos no lo imprimen todas las impresoras
+  /** Pone el texto en el centro de la hoja; el membrete y los sellos lo acompañan. */
+  function centerPage({ page, body, left }, width) {
+    const column = { left: (page.width - width) / 2, right: (page.width + width) / 2 };
+    const middle = ({ x, right }) => (x + right) / 2;
+    const sideOf = (image) => (middle(image) < left ? 'left' : middle(image) > left + width ? 'right' : '');
+    const start = body[0].top;
+    const isHead = (element) => !body.includes(element) && element.top < start;
+    const x = column.left - left;
+    // Lo que va dentro del membrete, como un escudo, no se sale de la columna.
+    const crest = Math.min(...page.elements.filter((element) => element.type === 'image' && isHead(element) && !sideOf(element)).map((image) => image.x + x));
+    const extra = Math.max(0, Math.min(left * 0.5, column.left - crest));
+    const [top, bottom] = [Math.min(...page.elements.map((element) => element.top)), Math.max(...page.elements.map((element) => element.bottom))];
+    const y = Math.max(0, Math.min(MIN_TOP - top, page.height - MIN_TOP - bottom));
+    return new Map(page.elements.map((element) => {
+      const moved = moveElement(element, { x: x + (isHead(element) ? extra : 0), y });
+      const side = element.type === 'image' && sideOf(element);
+      return [element, side ? besideText(moved, side, column, page.width) : moved];
+    }));
+  }
 
   function tidyScans(pages) {
     const sheets = pages.map((page, index) => {
@@ -173,16 +187,18 @@
     const width = medianOf(alike.map((sheet) => sheet.width));
     const { size } = main;
     const lineHeight = medianOf(alike.flatMap(({ body }) => body.map((element) => element.lineHeight)));
-    evenMargins(alike, width);
 
     const usual = medianOf(main.body.flatMap(({ runs }) => runs.filter(isBodyRun).map(({ font }) => font.tracking || 0)));
     const texts = new Map(alike.flatMap(({ body }) => body.filter(({ lines }) => lines.length > 1).map((element) => [element, wordsOf(element, size)])));
     const common = bestTracking([...texts.values()], width, steps(-0.6, 0.6), usual).tracking;
 
     const result = [...pages];
-    for (const { page, index, body, left, newLeft } of alike) {
+    for (const sheet of alike) {
+      const { page, index, body } = sheet;
+      const places = centerPage(sheet, width);
+      const newLeft = (page.width - width) / 2;
       const elements = page.elements.map((element) => {
-        const moved = moveElement(element, newLeft - left);
+        const moved = places.get(element);
         if (!body.includes(element)) return moved;
         const text = texts.get(element);
         const score = text && sameBreaks(text, width, common);
@@ -195,7 +211,7 @@
           runs: moved.runs.map((run) => ({ ...run, size: Math.abs(run.size - element.lines[0].size) < 0.1 ? size : run.size, font: isBodyRun(run) || isLeader(run) ? { ...run.font, tracking } : run.font })),
         };
       });
-      result[index] = { ...page, elements, isTidy: true };
+      result[index] = { ...page, elements, isTidy: true, column: { left: newLeft, right: newLeft + width } };
     }
     return result;
   }
@@ -293,7 +309,7 @@
   }
 
   /** Márgenes según el contenido, para que cada página de Word calce con la del PDF. */
-  function pageMargins({ width, height, elements, isTidy }) {
+  function pageMargins({ width, height, elements, column }) {
     const boxes = elements.map((element) => {
       if (element.type === 'table') return { x: element.columns[0].x, right: element.columns.at(-1).right, top: element.top };
       if (element.type === 'image') return element;
@@ -301,12 +317,12 @@
       return { x: element.indent, right: element.isProse ? element.right : Math.max(...element.lines.map((line) => line.right)), top: element.top };
     });
     const clamp = (value, max) => Math.max(0, Math.min(value, max));
-    const end = Math.max(...boxes.map((box) => box.right));
+    const end = column ? column.right : Math.max(...boxes.map((box) => box.right));
     return {
       end,
-      left: clamp(Math.min(...boxes.map((box) => box.x)), width * 0.3),
+      left: column ? column.left : clamp(Math.min(...boxes.map((box) => box.x)), width * 0.3),
       // Un poco de holgura: las fuentes de Word pueden ser algo más anchas.
-      right: clamp(width - end - (isTidy ? 0 : 4), width * 0.3),
+      right: column ? width - end : clamp(width - end - 4, width * 0.3),
       top: clamp(Math.min(...boxes.map((box) => box.top)), height * 0.3),
       bottom: Math.min(18, height * 0.03),
     };
