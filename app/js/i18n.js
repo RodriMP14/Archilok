@@ -76,7 +76,7 @@ window.Caja = {};
   }
 
   Object.assign(Caja, {
-    version: '2.24.0', dictionary: {}, language, tx, formatDate,
+    version: '2.25.0', dictionary: {}, language, tx, formatDate,
     settings: {
       get: (key) => values[key],
       set,

@@ -161,11 +161,15 @@
     if (!window.Worker || !window.DecompressionStream) {
       throw new Caja.UserError(tx('Este navegador no puede reconocer texto. Actualízalo o usa Chrome o Edge.'));
     }
+    while (!hasRoom()) await new Promise((resolve) => waiting.push(resolve));
+    return useEngine(work);
+  }
+
+  const hasRoom = () => engines.length < MAX_ENGINES || engines.some(({ busy }) => !busy);
+
+  /** Ocupa un motor mientras dura `work`. Hay que comprobar antes que queda sitio. */
+  async function useEngine(work) {
     let engine = engines.find(({ busy }) => !busy);
-    while (!engine && engines.length >= MAX_ENGINES) {
-      await new Promise((resolve) => waiting.push(resolve));
-      engine = engines.find(({ busy }) => !busy);
-    }
     if (!engine) {
       engine = { ready: startEngine(), worker: null };
       engines.push(engine);
@@ -189,6 +193,39 @@
         idleTimer = setTimeout(() => freeEngines(0), LONG_IDLE_TIME);
       }, IDLE_TIME);
     }
+  }
+
+  /** Espera a que acaben todos, aunque alguno falle: un motor no se suelta con trabajo a medias. */
+  async function waitAll(tasks) {
+    const ends = await Promise.allSettled(tasks);
+    const failure = ends.find(({ status }) => status === 'rejected');
+    if (failure) throw failure.reason;
+    return ends.map(({ value }) => value);
+  }
+
+  /**
+   * Reparte los trabajos de una hoja entre su motor y los que estén libres. Devuelve
+   * `run(job)`, que da el resultado de `job(worker)`; el orden de llegada no cambia lo que se lee.
+   */
+  function createCrew(worker) {
+    const queue = [];
+    let isMainBusy = false;
+    let helpers = 0;
+    const drain = async (one) => { while (queue.length) await queue.shift()(one); };
+    const wake = () => {
+      if (!isMainBusy) {
+        isMainBusy = true;
+        drain(worker).finally(() => { isMainBusy = false; });
+      } else if (queue.length > helpers && !waiting.length && hasRoom()) {
+        helpers += 1;
+        // Si no arranca otro motor, lo hace todo el de la hoja.
+        useEngine(drain).catch((error) => console.warn('Sin motor de apoyo:', error)).finally(() => { helpers -= 1; });
+      }
+    };
+    return (job) => new Promise((resolve, reject) => {
+      queue.push((one) => job(one).then(resolve, reject));
+      wake();
+    });
   }
 
   /** Al terminar se queda uno listo un rato; los demás devuelven su memoria. */
@@ -229,7 +266,9 @@
     const { data } = canvas.getContext('2d').getImageData(0, 0, width, height);
     const light = new Uint8Array(width * height);
     for (let i = 0; i < light.length; i += 1) {
-      const [r, g, b] = [data[i * 4], data[i * 4 + 1], data[i * 4 + 2]];
+      const r = data[i * 4];
+      const g = data[i * 4 + 1];
+      const b = data[i * 4 + 2];
       const top = Math.max(r, g, b);
       const low = Math.min(r, g, b);
       // Un marcatextos es claro y de color vivo: para leer, es papel. La tinta de color es más oscura.
@@ -366,7 +405,11 @@
   function prepare(canvas) {
     const page = readLight(canvas);
     const { width, height, light, around } = page;
-    const darkerThan = (ratio) => light.map((value, i) => (value < around[i] * ratio ? 1 : 0));
+    const darkerThan = (ratio) => {
+      const result = new Uint8Array(light.length);
+      for (let i = 0; i < result.length; i += 1) if (light[i] < around[i] * ratio) result[i] = 1;
+      return result;
+    };
     const dark = darkerThan(0.78);
     const mask = new Uint8Array(width * height);
     const across = { length: width, count: height, along: 1, across: width };
@@ -389,8 +432,9 @@
     for (let y = 0; y < height; y += 1) {
       for (let x = 0; x < width; x += 1) {
         const i = y * width + x;
-        const value = !dark[i] || isLine(x, y) ? Math.min(255, light[i] / Math.max(90, around[i]) * 285) : light[i] / Math.max(90, around[i]) * 255;
-        const shown = isLine(x, y) && around[i] >= 90 ? 255 : value;
+        const isOnLine = isLine(x, y);
+        const value = !dark[i] || isOnLine ? Math.min(255, light[i] / Math.max(90, around[i]) * 285) : light[i] / Math.max(90, around[i]) * 255;
+        const shown = isOnLine && around[i] >= 90 ? 255 : value;
         image.data[i * 4] = image.data[i * 4 + 1] = image.data[i * 4 + 2] = shown;
         image.data[i * 4 + 3] = 255;
       }
@@ -846,8 +890,10 @@
     const cells = counts.slice();
     for (let y = 1; y <= rows; y += 1) for (let x = 1; x <= CELLS; x += 1) counts[y * wide + x] += counts[(y - 1) * wide + x] + counts[y * wide + x - 1] - counts[(y - 1) * wide + x - 1];
     const amount = (x, y, half) => {
-      const [x0, x1] = [Math.max(0, Math.round(x - half)), Math.min(CELLS, Math.round(x + half))];
-      const [y0, y1] = [Math.max(0, Math.round(y - half)), Math.min(rows, Math.round(y + half))];
+      const x0 = Math.max(0, Math.round(x - half));
+      const x1 = Math.min(CELLS, Math.round(x + half));
+      const y0 = Math.max(0, Math.round(y - half));
+      const y1 = Math.min(rows, Math.round(y + half));
       if (x1 <= x0 || y1 <= y0) return 0;
       return (counts[y1 * wide + x1] - counts[y1 * wide + x0] - counts[y0 * wide + x1] + counts[y0 * wide + x0]) / ((x1 - x0) * (y1 - y0));
     };
@@ -867,14 +913,17 @@
       }
     }
     // El aro de fuera: una raya redonda que se ve en casi toda la vuelta.
-    const inkAt = (x, y) => {
-      let most = 0;
-      for (const [a, b] of [[0, 0], [1, 0], [0, 1], [1, 1]]) most = Math.max(most, cells[(Math.floor(y) + a + 1) * wide + Math.floor(x) + b + 1] || 0);
-      return most;
-    };
-    const rimOf = (x, y, r) => {
+    const isInked = cells.map((value) => (value > 0.3 ? 1 : 0));
+    const RIM = Array.from({ length: 48 }, (_, i) => [Math.cos(i * Math.PI / 24), Math.sin(i * Math.PI / 24)]);
+    /** Puntos del aro con tinta. Deja de contar cuando ya no puede llegar a `least`. */
+    const rimOf = (x, y, r, least = 0) => {
+      let missing = 48 - least;
       let seen = 0;
-      for (let i = 0; i < 48; i += 1) if (inkAt(x + Math.cos(i * Math.PI / 24) * r - 0.5, y + Math.sin(i * Math.PI / 24) * r - 0.5) > 0.3) seen += 1;
+      for (const [a, b] of RIM) {
+        const at = (Math.floor(y + b * r - 0.5) + 1) * wide + Math.floor(x + a * r - 0.5) + 1;
+        if (isInked[at] || isInked[at + 1] || isInked[at + wide] || isInked[at + wide + 1]) seen += 1;
+        else if ((missing -= 1) < 0) return 0;
+      }
       return seen;
     };
     const withRim = (disc) => {
@@ -882,7 +931,7 @@
       for (let r = disc.r; r <= disc.r * 1.75; r += 0.5) {
         for (let y = disc.y - disc.r * 0.6; y <= disc.y + disc.r * 0.6; y += 1) {
           for (let x = disc.x - disc.r * 0.6; x <= disc.x + disc.r * 0.6; x += 1) {
-            const seen = rimOf(x, y, r);
+            const seen = rimOf(x, y, r, 32);
             if (seen < 32) continue;
             // Por fuera del aro ya casi no hay tinta; por dentro están las letras.
             const edge = seen - (rimOf(x, y, r + 2.5) + rimOf(x, y, r + 4)) / 2;
@@ -1221,12 +1270,17 @@
       seen[start] = 1;
       while (stack.length) {
         const at = stack.pop();
-        const [x, y] = [at % wide, Math.floor(at / wide)];
+        const x = at % wide;
+        const y = (at - x) / wide;
         part.points.push([x0 + x, top + y]);
-        Object.assign(part, { x0: Math.min(part.x0, x0 + x), x1: Math.max(part.x1, x0 + x + 1), y0: Math.min(part.y0, top + y), y1: Math.max(part.y1, top + y + 1) });
+        if (x0 + x < part.x0) part.x0 = x0 + x;
+        if (x0 + x >= part.x1) part.x1 = x0 + x + 1;
+        if (top + y < part.y0) part.y0 = top + y;
+        if (top + y >= part.y1) part.y1 = top + y + 1;
         for (let dy = -1; dy < 2; dy += 1) {
           for (let dx = -1; dx < 2; dx += 1) {
-            const [nx, ny] = [x + dx, y + dy];
+            const nx = x + dx;
+            const ny = y + dy;
             const next = ny * wide + nx;
             if (nx < 0 || ny < 0 || nx >= wide || next >= seen.length || seen[next] || !ink[(top + ny) * width + x0 + nx]) continue;
             seen[next] = 1;
@@ -1455,7 +1509,20 @@
 
   // --- Lectura de una página ------------------------------------------------------
 
-  const toPng = async (canvas) => (await Caja.encode(canvas, 'png')).arrayBuffer();
+  /** La imagen en un formato sin comprimir (PPM): hacer y deshacer un PNG tarda más que leer un trozo. */
+  function toImage(canvas) {
+    const { width, height } = canvas;
+    const { data } = canvas.getContext('2d').getImageData(0, 0, width, height);
+    const head = new TextEncoder().encode(`P6\n${width} ${height}\n255\n`);
+    const bytes = new Uint8Array(head.length + width * height * 3);
+    bytes.set(head);
+    for (let from = 0, to = head.length; from < data.length; from += 4, to += 3) {
+      bytes[to] = data[from];
+      bytes[to + 1] = data[from + 1];
+      bytes[to + 2] = data[from + 2];
+    }
+    return bytes.buffer;
+  }
   const linesOf = ({ blocks }) => blocks.flatMap((block) => (block.paragraphs || []).flatMap(({ lines }) => lines));
   const lettersOf = (lines) => lines.reduce((sum, { words }) => sum + words.reduce((n, { text, confidence }) => n + (confidence > MIN_CONFIDENCE ? text.length : 0), 0), 0);
   const isUpright = ({ bbox, words }) => bbox.x1 - bbox.x0 > bbox.y1 - bbox.y0 || words.map(({ text }) => text).join('').length < 4;
@@ -1562,7 +1629,7 @@
   const digitsOf = (some) => some.map(({ text }) => text.replace(/\D/g, '')).join('');
 
   /** Lee un trozo de renglón, ampliado. Devuelve sus palabras con las medidas de la hoja. */
-  async function readPiece(worker, clean, { x0, y0, x1, y1 }, height, onProgress, scale = Math.max(1, Math.min(2.5, 48 / height)), isWorn = false) {
+  async function readPiece(run, clean, { x0, y0, x1, y1 }, height, onProgress, scale = Math.max(1, Math.min(2.5, 48 / height)), isWorn = false) {
     const border = 24;
     const crop = document.createElement('canvas');
     crop.width = Math.round((x1 - x0) * scale) + border * 2;
@@ -1572,8 +1639,12 @@
     context.fillRect(0, 0, crop.width, crop.height);
     context.imageSmoothingQuality = 'high';
     context.drawImage(clean, x0, y0, x1 - x0, y1 - y0, border, border, (x1 - x0) * scale, (y1 - y0) * scale);
-    const result = await ask(worker, { image: await toPng(crop), mode: '7', isWorn }, onProgress);
+    const image = toImage(crop);
     crop.width = 0;
+    const result = await run(async (worker) => {
+      if (isWorn) await prepareWorn(worker);
+      return ask(worker, { image, mode: '7', isWorn }, onProgress);
+    });
     const back = (item) => ({
       ...item,
       bbox: {
@@ -1586,7 +1657,7 @@
   }
 
   /** Renglones que se saltó: filas de manchas del tamaño de una letra donde no se leyó nada. */
-  async function readMissed(worker, clean, page, lines, onProgress) {
+  async function readMissed(run, clean, page, lines, onProgress) {
     const words = lines.flatMap((line) => line.words).filter(({ confidence }) => confidence >= 40);
     const letter = medianOf(words.map(({ bbox }) => bbox.y1 - bbox.y0));
     if (words.length < 20) return [];
@@ -1600,15 +1671,14 @@
       const row = rows.find(({ last }) => blob.x0 - last.x1 < letter * 1.6 && Math.abs(blob.y1 - last.y1) < letter * 0.4);
       if (row) { row.count += 1; row.last = blob; row.box = joinBoxes(row.box, blob); } else rows.push({ count: 1, last: blob, box: joinBoxes(blob, blob) });
     }
-    const missed = [];
-    for (const { box, count } of rows.filter((row) => row.count >= 8 && row.box.x1 - row.box.x0 > letter * 6).slice(0, 20)) {
+    const missed = await waitAll(rows.filter((row) => row.count >= 8 && row.box.x1 - row.box.x0 > letter * 6).slice(0, 20).map(async ({ box, count }) => {
       const area = { x0: Math.max(0, box.x0 - 8), x1: Math.min(clean.width, box.x1 + 8), y0: Math.max(0, box.y0 - 4), y1: Math.min(clean.height, box.y1 + 4) };
-      const found = await readPiece(worker, clean, area, box.y1 - box.y0, onProgress);
-      if (sureness(found) < 70 || found.reduce((sum, { text }) => sum + text.length, 0) < count * 0.5) continue;
+      const found = await readPiece(run, clean, area, box.y1 - box.y0, onProgress);
+      if (sureness(found) < 70 || found.reduce((sum, { text }) => sum + text.length, 0) < count * 0.5) return null;
       const base = medianOf(found.map(({ text, bbox }) => bbox.y1 - (/[gjpqyçQ,;]/.test(text) ? (bbox.y1 - bbox.y0) * 0.2 : 0)));
-      missed.push({ words: found, bbox: box, baseline: { x0: box.x0, x1: box.x1, y0: base, y1: base } });
-    }
-    return missed;
+      return { words: found, bbox: box, baseline: { x0: box.x0, x1: box.x1, y0: base, y1: base } };
+    }));
+    return missed.filter(Boolean);
   }
 
   /** Parte un renglón en trozos cortos: si viene inclinado, no se mete el renglón de al lado. */
@@ -1627,7 +1697,7 @@
   const WORN_LOOKS = [{ slant: 0, blur: 2.5, isWorn: true }];
 
   /** Lee la hoja entera con otro aspecto. Las medidas que devuelve son las de la hoja. */
-  async function readLook(worker, clean, { slant, blur, isWorn }, onProgress) {
+  async function readLook(run, clean, { slant, blur, isWorn }, onProgress) {
     const canvas = document.createElement('canvas');
     canvas.width = clean.width;
     canvas.height = clean.height;
@@ -1638,8 +1708,12 @@
     const middle = clean.height / 2;
     context.setTransform(1, 0, slant, 1, -slant * middle, 0);
     context.drawImage(clean, 0, 0);
-    const result = await ask(worker, { image: await toPng(canvas), mode: '6', isWorn }, onProgress);
+    const image = toImage(canvas);
     canvas.width = 0;
+    const result = await run(async (worker) => {
+      if (isWorn) await prepareWorn(worker);
+      return ask(worker, { image, mode: '6', isWorn }, onProgress);
+    });
     return linesOf(result).flatMap(({ words }) => words).filter(({ text }) => /[\p{L}\p{N}]/u.test(text)).map((word) => {
       const shift = Math.round(slant * (middle - (word.bbox.y0 + word.bbox.y1) / 2));
       const back = (item) => ({ ...item, bbox: { ...item.bbox, x0: item.bbox.x0 + shift, x1: item.bbox.x1 + shift } });
@@ -1651,7 +1725,7 @@
    * Copia con motas: se lee varias veces y, palabra por palabra, gana la que más se repite,
    * la más segura y la que existe en el vocabulario. No añade palabras que la primera no vio.
    */
-  async function voteReadings(worker, clean, lines, first, looks, onProgress) {
+  async function voteReadings(run, clean, lines, first, looks, onProgress) {
     const known = (text) => {
       const core = text.replace(/[^\p{L}]/gu, '');
       if (/\d/.test(text)) return core ? 0 : 25;
@@ -1661,7 +1735,7 @@
     const plain = (some) => some.map(({ text }) => text).join('').replace(/[^\p{L}\p{N}]/gu, '').toLowerCase();
     const spanOf = (some) => Math.max(...some.map(({ bbox }) => bbox.x1)) - Math.min(...some.map(({ bbox }) => bbox.x0));
     const others = first.length ? [first.flatMap(({ words }) => words).filter(({ text }) => /[\p{L}\p{N}]/u.test(text))] : [];
-    for (const look of looks) others.push(await readLook(worker, clean, look, onProgress));
+    others.push(...await waitAll(looks.map((look) => readLook(run, clean, look, onProgress))));
     const isSame = (a, b) => {
       const middle = (b.y0 + b.y1) / 2;
       return middle > a.y0 && middle < a.y1 && Math.min(a.x1, b.x1) - Math.max(a.x0, b.x0) > Math.min(a.x1 - a.x0, b.x1 - b.x0) * 0.3;
@@ -1711,7 +1785,7 @@
    * Segunda lectura de un texto corrido, trozo a trozo: se equivoca en palabras distintas.
    * Donde las dos coinciden, vale; donde no, una tercera lectura de cerca desempata.
    */
-  async function compareReadings(worker, clean, lines, onProgress) {
+  async function compareReadings(run, clean, lines, onProgress) {
     const textOf = (some) => some.map(({ text }) => text).join(' ');
     const crosses = (a, b) => Math.min(a.x1, b.x1) - Math.max(a.x0, b.x0) > Math.min(a.x1 - a.x0, b.x1 - b.x0) * 0.3;
     const heightOf = (some) => medianOf(some.map(({ bbox }) => bbox.y1 - bbox.y0));
@@ -1723,38 +1797,41 @@
     const exists = (text) => { const core = text.replace(/[^\p{L}]/gu, ''); return core.length > 2 && Caja.isWord(core); };
     const score = (some) => sureness(some) + (some.every(({ text }) => seen.get(coreOf(text)) > 1) ? 12 : 0) + (some.filter(({ text }) => exists(text)).length / some.length) * 25;
     let left = MAX_TIES;
-    for (const line of lines) {
+    const seconds = await waitAll(lines.map(async (line) => {
       const tall = heightOf(line.words);
-      if (tall > common * 1.25) continue; // El membrete se relee aparte
-      const near = [];
+      if (tall > common * 1.25) return null; // El membrete se relee aparte
+      const pieces = [];
       const sorted = [...line.words].sort((a, b) => a.bbox.x0 - b.bbox.x0);
       for (const chunk of lineChunks(sorted, clean.width * 0.3)) {
         if (chunk.every(({ confidence }) => confidence >= SURE)) continue; // Casi nunca se equivoca
         const box = chunk.map(({ bbox }) => bbox).reduce(joinBoxes);
         const area = { x0: Math.max(0, box.x0 - 10), x1: Math.min(clean.width, box.x1 + 10), y0: Math.max(0, box.y0 - 4), y1: Math.min(clean.height, box.y1 + 4) };
-        if (tall >= 10 && box.y1 - box.y0 < tall * 2.5) near.push(...await readPiece(worker, clean, area, box.y1 - box.y0, onProgress));
+        if (tall >= 10 && box.y1 - box.y0 < tall * 2.5) pieces.push(readPiece(run, clean, area, box.y1 - box.y0, onProgress));
       }
+      return (await waitAll(pieces)).flat();
+    }));
+    await waitAll(lines.map(async (line, i) => {
+      const near = seconds[i];
+      if (!near) return;
       const groups = [];
       for (const item of [...line.words.map((word) => ({ word, side: 'own' })), ...near.map((word) => ({ word, side: 'other' }))].sort((a, b) => a.word.bbox.x0 - b.word.bbox.x0)) {
         const last = groups.at(-1);
         if (last && last.items.some((other) => other.side !== item.side && crosses(other.word.bbox, item.word.bbox))) last.items.push(item);
         else groups.push({ items: [item] });
       }
-      const words = [];
-      for (const { items } of groups) {
+      const decide = async ({ items }) => {
         const [own, other] = ['own', 'other'].map((side) => items.filter((item) => item.side === side).map(({ word }) => word));
-        if (!other.length) { words.push(...own); continue; }
-        if (!own.length) { if (sureness(other) > 85 && /[\p{L}\p{N}]/u.test(textOf(other))) words.push(...other); continue; }
+        if (!other.length) return own;
+        if (!own.length) return sureness(other) > 85 && /[\p{L}\p{N}]/u.test(textOf(other)) ? other : [];
         if (textOf(own) === textOf(other)) {
           own.forEach((word, i) => { word.confidence = Math.max(word.confidence, other[i].confidence); word.isAgreed = true; });
-          words.push(...own);
-          continue;
+          return own;
         }
         const box = items.map(({ word }) => word.bbox).reduce(joinBoxes);
         const height = box.y1 - box.y0;
         let third = [];
         if (left > 0 && height >= 10 && height <= 150) {
-          left -= 1;
+          left -= 1; // Se reparten por orden, antes de esperar a ninguna lectura
           // No debe entrar un trozo de la palabra de al lado.
           const before = Math.max(-Infinity, ...line.words.filter(({ bbox }) => bbox.x1 <= box.x0 + 2).map(({ bbox }) => bbox.x1));
           const after = Math.min(Infinity, ...line.words.filter(({ bbox }) => bbox.x0 >= box.x1 - 2).map(({ bbox }) => bbox.x0));
@@ -1762,7 +1839,7 @@
             x0: Math.max(0, box.x0 - 12, (before + box.x0) / 2), x1: Math.min(clean.width, box.x1 + 12, (after + box.x1) / 2),
             y0: Math.max(0, box.y0 - 4), y1: Math.min(clean.height, box.y1 + 4),
           };
-          third = await readPiece(worker, clean, area, height, onProgress);
+          third = await readPiece(run, clean, area, height, onProgress);
         }
         const winner = [own, other].find((some) => textOf(some) === textOf(third));
         // Una clave que cuadra con su dígito final no puede ser casualidad.
@@ -1777,17 +1854,17 @@
           // Las cifras en las que no hubo acuerdo se marcan, aunque dos de tres coincidan.
           if (isNumber && /\d/.test(word.text)) word.confidence = Math.min(word.confidence, UNSURE);
         }
-        words.push(...best);
-      }
-      line.words = words;
-    }
+        return best;
+      };
+      line.words = (await waitAll(groups.map(decide))).flat();
+    }));
   }
 
   /**
    * El membrete suele venir con letra grande y tramada, que se lee mal a su tamaño: se
    * reduce, y cada trozo separado por un hueco se lee aparte.
    */
-  async function rereadHeadings(worker, clean, { ink, width, height }, lines, { column, leaders }, onProgress) {
+  async function rereadHeadings(run, clean, { ink, width, height }, lines, { column, leaders }, onProgress) {
     const heightOf = (words) => medianOf(words.map(({ bbox }) => bbox.y1 - bbox.y0));
     const common = heightOf(lines.flatMap(({ words }) => words));
     // El membrete está por encima del primer renglón largo y de la primera tira de guiones.
@@ -1816,8 +1893,7 @@
         if (y0 <= top - tall * 0.5 && y1 >= bottom + tall * 0.5) continue;
         const old = line.words.filter(({ bbox }) => (bbox.x0 + bbox.x1) / 2 > x0 && (bbox.x0 + bbox.x1) / 2 < x1);
         const area = { x0: Math.max(0, x0 - 8), x1: Math.min(width, x1 + 8), y0: Math.max(0, y0 - 6), y1: Math.min(height, y1 + 6) };
-        const readings = [];
-        for (const size of [30, 26, 22, 18]) readings.push(await readPiece(worker, clean, area, tall, onProgress, size / tall));
+        const readings = await waitAll([30, 26, 22, 18].map((size) => readPiece(run, clean, area, tall, onProgress, size / tall)));
         // Un número que cambia según cómo se mire hay que revisarlo; vale el que más se repite.
         const votes = (reading) => readings.filter((other) => digitsOf(other) === digitsOf(reading)).length;
         const most = Math.max(...readings.map(votes));
@@ -1830,7 +1906,7 @@
   }
 
   /** Vuelve a leer, solas y más grandes, las palabras dudosas. Se queda con lo que se lea más claro. */
-  async function reread(worker, clean, lines, onProgress, isWorn = false) {
+  async function reread(run, clean, lines, onProgress, isWorn = false) {
     const isDoubtful = ({ text, confidence, isAgreed }) => !isAgreed && /[\p{L}\p{N}]/u.test(text) && (confidence < DOUBTFUL || (/\p{N}{3}/u.test(text) && confidence < 95) || (/\p{N}/u.test(text) && confidence < 88));
     const count = lines.reduce((sum, { words }) => sum + words.length, 0);
     const groups = lines.flatMap((line) => {
@@ -1845,7 +1921,7 @@
     // Letra a mano o una hoja muy sucia: verla de cerca no la aclara.
     if (groups.reduce((sum, { start, end }) => sum + end - start, 0) > count * 0.3) return;
     for (const group of groups.slice(0, MAX_REREADS)) group.words = group.line.words.slice(group.start, group.end);
-    for (const { line, words } of groups.slice(0, MAX_REREADS)) {
+    const rereadGroup = async ({ line, words }) => {
       const box = words.map(({ bbox }) => bbox).reduce(joinBoxes);
       const start = line.words.indexOf(words[0]);
       const height = box.y1 - box.y0;
@@ -1853,25 +1929,30 @@
       const after = line.words[start + words.length]?.bbox.x0 ?? Infinity;
       const [x0, x1] = [Math.max(0, box.x0 - 12, (before + box.x0) / 2), Math.min(clean.width, box.x1 + 12, (after + box.x1) / 2)];
       const [y0, y1] = [Math.max(0, box.y0 - 4), Math.min(clean.height, box.y1 + 4)];
-      if (height < 10 || height > 150 || x1 - x0 < 8) continue;
+      if (height < 10 || height > 150 || x1 - x0 < 8) return;
       const sure = sureness(words);
-      const again = await readPiece(worker, clean, { x0, y0, x1, y1 }, height, onProgress, undefined, isWorn && !digitsOf(words));
+      const again = await readPiece(run, clean, { x0, y0, x1, y1 }, height, onProgress, undefined, isWorn && !digitsOf(words));
       const [digits, otherDigits] = [words, again].map(digitsOf);
-      if (!again.length || (!digits && lettersIn(again) < lettersIn(words) * 0.6)) continue;
+      if (!again.length || (!digits && lettersIn(again) < lettersIn(words) * 0.6)) return;
       const isOther = digits && digits !== otherDigits;
       // Dos lecturas con cifras distintas: una está mal y no se sabe cuál, así que se marca.
       if (isOther && sureness(again) > 60) for (const word of [...words, ...again]) if (/\d/.test(word.text)) word.confidence = Math.min(word.confidence, UNSURE);
       const isNumber = (some) => some.every(({ text }) => /^[($]*\d[\d.,]*\)?[.,;:]*$/.test(text));
-      if (isOther && isNumber(words) && !(isNumber(again) && digits.length === otherDigits.length)) continue;
-      if (sureness(again) <= sure + (isOther ? 20 : 8)) continue;
+      if (isOther && isNumber(words) && !(isNumber(again) && digits.length === otherDigits.length)) return;
+      if (sureness(again) <= sure + (isOther ? 20 : 8)) return;
       line.words.splice(start, words.length, ...again);
-    }
+    };
+    // Las de un mismo renglón van en orden: cada una mira dónde acaba la anterior.
+    const byLine = new Map();
+    for (const group of groups.slice(0, MAX_REREADS)) byLine.set(group.line, [...(byLine.get(group.line) || []), group]);
+    await waitAll([...byLine.values()].map(async (some) => { for (const group of some) await rereadGroup(group); }));
   }
 
   /** Lee la hoja girada `turn` grados, después de enderezarla. */
   async function readTurned(worker, canvas, turn, onProgress) {
+    const run = createCrew(worker);
     let page = turn ? turned(canvas, turn) : canvas;
-    const skew = await ask(worker, { skewOf: await toPng(page) }, onProgress);
+    const skew = await ask(worker, { skewOf: toImage(page) }, onProgress);
     // Tesseract solo mide bien inclinaciones pequeñas.
     if (Math.abs(skew) >= 0.002 && Math.abs(skew) < 0.3) {
       const crooked = page;
@@ -1880,13 +1961,13 @@
     }
     const { clean, ...found } = prepare(page);
     const isBlock = removeSpecks(clean, found); // Entre tanta mota, buscar columnas parte los renglones
-    const image = await toPng(clean);
+    const image = toImage(clean);
     // La primera lectura lleva los guiones: sin ellos, Tesseract cree que hay columnas.
     // Una raya gastada no es un relleno de guiones.
     const leaders = findLeaders(found).filter(({ x0, x1, y0, y1 }) => !found.horizontal.some(({ position, from, to }) => Math.abs(position - (y0 + y1) / 2) < 14
       && Math.min(to, x1) - Math.max(from, x0) > (x1 - x0) * 0.4));
     eraseLeaders(clean, found, leaders);
-    // El PNG se manda copiado: puede hacer falta otra vez.
+    // La imagen se manda copiada: puede hacer falta otra vez.
     let result = await ask(worker, { image, mode: isBlock ? '6' : '3' }, onProgress);
     let lines = cutLeaders(linesOf(result), leaders);
     const column = !isBlock && findProse(lines);
@@ -1904,14 +1985,14 @@
       // Los renglones los pone el lector normal; el entrenado vota dos veces.
       const worn = hasWorn ? cutLeaders(linesOf(await ask(worker, { image, mode: '6', isWorn: true }, onProgress)), leaders) : [];
       const isUseful = Boolean(findProse(worn));
-      lines = await voteReadings(worker, clean, lines, isUseful ? worn : [], isUseful ? WORN_LOOKS : LOOKS, onProgress);
+      lines = await voteReadings(run, clean, lines, isUseful ? worn : [], isUseful ? WORN_LOOKS : LOOKS, onProgress);
     }
     const upright = lines.filter(isUpright);
     if (lettersOf(upright) > lettersOf(lines) * 0.5) {
-      if (column) await compareReadings(worker, clean, upright, onProgress);
-      if (column) await rereadHeadings(worker, clean, found, upright, { column, leaders }, onProgress);
-      await reread(worker, clean, upright, onProgress, hasWorn);
-      if (!isBlock && findProse(upright)) upright.push(...await readMissed(worker, clean, found, upright, onProgress));
+      if (column) await compareReadings(run, clean, upright, onProgress);
+      if (column) await rereadHeadings(run, clean, found, upright, { column, leaders }, onProgress);
+      await reread(run, clean, upright, onProgress, hasWorn);
+      if (!isBlock && findProse(upright)) upright.push(...await readMissed(run, clean, found, upright, onProgress));
     }
     clean.width = 0;
     return {

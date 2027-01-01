@@ -260,7 +260,7 @@
     return PDFLib.rgb((value >> 16) / 255, ((value >> 8) & 255) / 255, (value & 255) / 255);
   }
 
-  async function drawObject(output, target, object, getFont) {
+  async function drawObject(output, target, object, getFont, getImage) {
     const rotate = PDFLib.radians(object.angle);
     const color = hexToRgb(object.color || '#000000');
     const opacity = object.opacity ?? 1;
@@ -290,7 +290,7 @@
         opacity: HIGHLIGHT_OPACITY, blendMode: PDFLib.BlendMode.Multiply,
       });
     } else if (object.type === 'image') {
-      const image = await Caja.embedImage(output, object.item);
+      const image = await getImage(object.item);
       target.drawImage(image, { x: left, y: bottom, width: object.width, height: object.height, rotate, opacity });
     } else {
       // Sin uniones redondeadas, un trazo grueso a mano saldría con picos.
@@ -356,13 +356,19 @@
       if (!fonts.has(name)) fonts.set(name, await output.embedFont(PDFLib.StandardFonts[name]));
       return fonts.get(name);
     };
+    // La misma imagen repetida en muchas páginas (un logo, una firma) se guarda una sola vez.
+    const images = new Map();
+    const getImage = (item) => {
+      if (!images.has(item.file)) images.set(item.file, Caja.embedImage(output, item));
+      return images.get(item.file);
+    };
     for (const [index, item] of pages.entries()) {
       const target = targets[index];
       if (item.rotation) target.setRotation(PDFLib.degrees((target.getRotation().angle + item.rotation) % 360));
       if (item.crop) target.setCropBox(item.crop.left, item.crop.bottom, item.crop.right - item.crop.left, item.crop.top - item.crop.bottom);
       const visible = item.objects.filter((object) => !isAnnotation(object));
       Caja.flattenUnder(output, target, visible.map(boundsOf));
-      for (const object of visible) await drawObject(output, target, object, getFont);
+      for (const object of visible) await drawObject(output, target, object, getFont, getImage);
       const { skip = {} } = item;
       const ownNumbering = skip.numbering ? null : numbering;
       if (watermark && !skip.watermark) drawWatermark(target, await getFont({ font: 'sans', bold: true }), watermark);

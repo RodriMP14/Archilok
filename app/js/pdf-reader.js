@@ -100,23 +100,26 @@
     const h = Math.min(canvas.height - top, Math.ceil(height));
     if (w < 1 || h < 1) return { background: '#ffffff', ink: '#000000', isLight: true };
 
-    const { data } = canvas.getContext('2d').getImageData(left, top, w, h);
+    // Cada punto como un solo número (azul, verde y rojo), contando de una vez los iguales seguidos.
+    const points = new Uint32Array(canvas.getContext('2d').getImageData(left, top, w, h).data.buffer);
     const counts = new Map();
-    for (let i = 0; i < data.length; i += 4) {
-      const key = (data[i] << 16) | (data[i + 1] << 8) | data[i + 2];
-      counts.set(key, (counts.get(key) || 0) + 1);
+    for (let i = 0; i < points.length;) {
+      const key = points[i] & 0xffffff;
+      const start = i;
+      do i += 1; while (i < points.length && (points[i] & 0xffffff) === key);
+      counts.set(key, (counts.get(key) || 0) + i - start);
     }
     let common = 0xffffff;
     let best = 0;
     for (const [key, count] of counts) if (count > best) [common, best] = [key, count];
 
-    const split = (key) => [key >> 16, (key >> 8) & 255, key & 255];
+    const split = (key) => [key & 255, (key >> 8) & 255, key >> 16];
     const background = split(common);
     let ink = [0, 0, 0];
     let farthest = 0;
     for (const key of counts.keys()) {
       const rgb = split(key);
-      const distance = Math.hypot(...rgb.map((value, i) => value - background[i]));
+      const distance = Math.hypot(rgb[0] - background[0], rgb[1] - background[1], rgb[2] - background[2]);
       if (distance > farthest) [ink, farthest] = [rgb, distance];
     }
     return {

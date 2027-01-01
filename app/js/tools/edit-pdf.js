@@ -95,6 +95,7 @@
 
     const imageUrls = []; // De las imágenes añadidas; siguen valiendo al deshacer
     let renderToken = 0;
+    let drawing = Promise.resolve(); // Las páginas se dibujan de una en una
     let busy = false;
     let message = '';
     let savedName = '';
@@ -224,6 +225,12 @@
     const element = h('div', { class: 'space-y-5' }, dropzone.element, notice.element, imageInput, pdfInput, editor);
     dropzone.setCompact(false, EMPTY_TEXT);
 
+    /** Durante una tarea no se cambia de página ni se mueven: trabaja sobre la que está abierta. */
+    function setBusy(value) {
+      busy = value;
+      pageBar.inert = value;
+    }
+
     /** Con un archivo abierto, el título de la herramienta deja su sitio al documento. */
     function showEditor(visible) {
       editor.hidden = !visible;
@@ -294,7 +301,7 @@
     /** Vuelve a abrir lo que guardó `storeDraft`. Devuelve si se pudo. */
     async function recover(state, stored) {
       if (busy || (isUnsaved() && !window.confirm(tx('Perderás los cambios que no hayas guardado. ¿Abrir otro PDF?')))) return false;
-      busy = true;
+      setBusy(true);
       notice.show([]);
       dropzone.setCompact(false, tx('Recuperando los cambios…'));
       const loaded = new Map();
@@ -340,7 +347,7 @@
         }
         throw error;
       } finally {
-        busy = false;
+        setBusy(false);
         dropzone.setCompact(false, EMPTY_TEXT);
         refresh();
       }
@@ -364,7 +371,7 @@
     async function runTask(text, fallback, task) {
       if (busy) return;
       stopEditing();
-      busy = true;
+      setBusy(true);
       notice.show([]);
       message = text;
       refresh();
@@ -375,7 +382,7 @@
         notice.show([Caja.errorMessage(error, fallback)]);
         notice.element.scrollIntoView({ block: 'center' });
       } finally {
-        busy = false;
+        setBusy(false);
         refresh();
       }
     }
@@ -419,7 +426,7 @@
     async function open([picked]) {
       if (!picked || busy) return;
       if (isUnsaved() && !window.confirm(tx('Perderás los cambios que no hayas guardado. ¿Abrir otro PDF?'))) return;
-      busy = true;
+      setBusy(true);
       notice.show([]);
       dropzone.setCompact(false, tx('Abriendo el PDF…'));
       try {
@@ -434,7 +441,7 @@
       } catch (error) {
         notice.show([Caja.errorMessage(error, tx('No se pudo abrir este PDF.'))]);
       } finally {
-        busy = false;
+        setBusy(false);
         dropzone.setCompact(false, EMPTY_TEXT);
         refresh(); // La página se dibujó con las herramientas aún desactivadas.
       }
@@ -473,7 +480,16 @@
       selectedId = null;
       renderToken += 1;
       const token = renderToken;
+      pageLabel.textContent = tx`Página ${current + 1} de ${pages.length}`;
+      overlay.inert = true; // Aún se ve la página anterior: lo que se toque en ella caería en la nueva.
+      let canvas = null;
+      // Al pasar páginas deprisa solo se dibujan la que ya estaba en marcha y la última.
+      const previous = drawing;
+      let finish;
+      drawing = new Promise((resolve) => { finish = resolve; });
       try {
+        await previous;
+        if (token !== renderToken) return;
         const pdfPage = await readPage(page());
         if (token !== renderToken) return;
         const rotation = (pdfPage.rotate + page().rotation) % 360;
@@ -481,11 +497,11 @@
         const available = scroller.clientWidth - 16;
         if (available <= 0) return; // Pestaña oculta: se dibuja al volver a mostrarla.
         const scale = available / viewport.width * zoom;
-        const canvas = await Caja.renderPage(pdfPage, pdfPage.getViewport({ scale: scale * Math.min(2, window.devicePixelRatio || 1), rotation }));
-        const segments = await Caja.readSegments(pdfPage, viewport);
-        const { rules } = await Caja.readGraphics(pdfPage, viewport);
+        canvas = await Caja.renderPage(pdfPage, pdfPage.getViewport({ scale: scale * Math.min(2, window.devicePixelRatio || 1), rotation }));
+        if (token !== renderToken) return; // Ya se pidió otra página.
+        const [segments, { rules }] = await Promise.all([Caja.readSegments(pdfPage, viewport), Caja.readGraphics(pdfPage, viewport)]);
         const fields = segments.map(Caja.splitBlanks);
-        if (token !== renderToken) { Caja.freeCanvases(canvas); return; } // Ya se pidió otra página.
+        if (token !== renderToken) return;
 
         canvas.className = 'size-full';
         freeView();
@@ -501,6 +517,10 @@
         refresh();
       } catch (error) {
         if (token === renderToken) notice.show([Caja.errorMessage(error, tx('No se pudo mostrar esta página.'))]);
+      } finally {
+        if (canvas && view?.canvas !== canvas) Caja.freeCanvases(canvas); // No llegó a mostrarse
+        if (token === renderToken) overlay.inert = false;
+        finish();
       }
     }
 
@@ -1942,7 +1962,11 @@
       lastWidth = width;
       clearTimeout(resizeTimer);
       // Redibujar cerraría el texto a medias (el teclado del móvil cambia el tamaño).
-      resizeTimer = setTimeout(() => { if (editingId === null) showPage(current); }, 150);
+      const redraw = () => {
+        if (busy) resizeTimer = setTimeout(redraw, 300);
+        else if (mainFile() && editingId === null) showPage(current);
+      };
+      resizeTimer = setTimeout(redraw, 150);
     }).observe(scroller);
 
     const build = () => Caja.buildEditedPdf({ pages, files: files(), numbering, running, watermark, numberShift: Caja.numberShift(pages, numbering) });
@@ -1952,14 +1976,14 @@
       if (busy || !mainFile()) return;
       stopEditing();
       refresh();
-      busy = true;
+      setBusy(true);
       notice.show([]);
       try {
         await Caja.printPdf(past.length || isUnsaved() ? build : mainFile(), mainFile().name);
       } catch (error) {
         notice.show([Caja.errorMessage(error, tx('No se pudo preparar la impresión.'))]);
       } finally {
-        busy = false;
+        setBusy(false);
         refresh();
       }
     }
@@ -1970,7 +1994,7 @@
       stopEditing();
       refresh();
       if (!isUnsaved()) return;
-      busy = true;
+      setBusy(true);
       notice.show([]);
       try {
         const chosen = target || await Caja.chooseTarget(tx`${Caja.baseName(mainFile().name)}-editado.pdf`);
@@ -1989,7 +2013,7 @@
         notice.show([Caja.errorMessage(error, tx('No se pudo guardar el PDF.'))]);
         notice.element.scrollIntoView({ block: 'center' });
       } finally {
-        busy = false;
+        setBusy(false);
         refresh();
       }
     }
