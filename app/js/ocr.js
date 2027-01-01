@@ -644,7 +644,7 @@
    * sí se lee; `clear` añade lo que está dentro de un dibujo sin que nada lo cruce, y
    * `taken` es la parte del texto (de 0 a 1) que se quedó en los dibujos.
    */
-  function findDrawings(page, lines, column) {
+  function findDrawings(page, lines, column, isCopy = false) {
     const { width, height, vertical, horizontal } = page;
     const { blobs, labels, columns } = findBlobs(page);
     const words = lines.flatMap((line) => line.words);
@@ -677,7 +677,6 @@
     const big = loose.filter((blob) => blob.y1 - blob.y0 >= tall && blob.x1 - blob.x0 >= tall * 0.5 && !isTable(blob));
     const frames = big.filter(isFrame);
     const seeds = big.filter((blob) => !frames.includes(blob));
-    if (!seeds.length) return { drawings: [], lines, clear: lines, taken: 0 };
     const stamps = frames.filter((frame) => (frame.x1 - frame.x0) * (frame.y1 - frame.y0) < width * height * 0.2 && seeds.some((seed) => areNear(frame, seed, 0)));
     const drawn = new Set([...seeds, ...stamps].map(({ id }) => id));
 
@@ -743,6 +742,53 @@
 
     // Las sombras de la fotocopia se juntan en un dibujo enorme que no dice nada.
     if (column) areas = areas.filter((area) => (area.x1 - area.x0) * (area.y1 - area.y0) < width * height * 0.12);
+
+    if (!isCopy && !page.isWorn) {
+      const isLong = ({ words: own, box }) => column && own.length > 3 && box.x1 - box.x0 > (column.x1 - column.x0) * 0.6;
+      const hasText = (area) => rest.some((part) => isLong(part) && part.box.y0 < area.y1 - letter * 0.5 && part.box.y1 > area.y0 + letter * 0.5);
+      // Junto a una firma o dentro de una foto, lejos de los renglones, lo que se lee mal es parte del dibujo.
+      const isPhoto = (area) => page.pictures.some((box) => contains(area, box, letter * 1.5) || contains(box, area, letter * 1.5));
+      areas = areas.map((area) => {
+        if (hasText(area)) return area;
+        let box = area;
+        rest = rest.filter((part) => {
+          const isPart = (areNear(part.box, area, 0) && part.words.every(({ confidence }) => confidence < 60)) || (isPhoto(area) && isInside(part, area));
+          if (isPart) box = joinBoxes(box, part.box);
+          return !isPart;
+        });
+        return box;
+      });
+      // Un logo de trazos sueltos o una palabra que no se pudo leer: mejor como imagen que perderlos.
+      let groups = scraps.filter((blob) => Math.max(blob.x1 - blob.x0, blob.y1 - blob.y0) > letter * 0.3 && !areas.some((area) => areNear(area, blob, 0)));
+      if (groups.length > 2000) groups = [];
+      groups = groups.map(({ x0, y0, x1, y1, area }) => ({ x0, y0, x1, y1, area: area * 4 }));
+      for (let i = 0; i < groups.length; i += 1) {
+        for (let j = i + 1; j < groups.length; j += 1) {
+          if (!areNear(groups[i], groups[j], letter * 0.8)) continue;
+          groups[i] = { ...joinBoxes(groups[i], groups[j]), area: groups[i].area + groups[j].area };
+          groups.splice(j, 1);
+          j = i;
+        }
+      }
+      const found = groups.filter((group) => {
+        const [across, down] = [group.x1 - group.x0, group.y1 - group.y0];
+        return across > tall && down > letter * 0.9 && group.area > across * down * 0.12 && across * down < width * height * 0.06
+          && !good.some(({ bbox }) => areNear(group, bbox, letter * 0.4)) && !hasText(group);
+      });
+      for (const group of found) {
+        let box = joinBoxes(group, group);
+        // Lo que rodea a un texto que sí se lee (un resaltado, un recuadro) no es un dibujo.
+        const others = rest.filter((part) => {
+          const isPart = areNear(part.box, box, letter * 0.8) && sureness(part.words) < 75;
+          if (isPart) box = joinBoxes(box, part.box);
+          return !isPart;
+        });
+        const isIn = ({ bbox }) => contains(box, { x0: middleOf({ bbox }), x1: middleOf({ bbox }), y0: (bbox.y0 + bbox.y1) / 2, y1: (bbox.y0 + bbox.y1) / 2 }, 0);
+        if (others.some(({ words: own }) => own.some(isIn))) continue;
+        rest = others;
+        areas.push(box);
+      }
+    }
 
     const kept = new Set(rest.flatMap((part) => part.words));
     // Un código o un sello tupido encima de una palabra se deja entero: borrarla le haría un hueco.
@@ -1319,7 +1365,7 @@
   }
 
   /** Marca las palabras en negrita: su trazo es más grueso que el normal de la hoja. */
-  function markBold({ ink, width }, lines, isProse) {
+  function markBold({ ink, width, isWorn }, lines, isProse) {
     const measured = [];
     const short = []; // «DE», «(35)», «I.-»: solo en un texto corrido, donde hay con qué comparar
     const sizeOf = ({ text, bbox }) => {
@@ -1362,7 +1408,7 @@
       const score = i * (measured.length - i) * (heavy - light) ** 2;
       if (score > best.score) best = { score, light, heavy, cut: (light + heavy) / 2 };
     }
-    if (!(best.heavy > best.light * 1.3)) return;
+    if (!(best.heavy > best.light * (isWorn ? 1.3 : 1.22))) return;
     // Las cifras son más finas que las letras; una palabrita se mide peor.
     for (const { word, weight } of measured) word.bold = weight > best.cut * (!/\p{L}/u.test(word.text) ? 0.93 : /^\p{Ll}{1,3}[^\p{L}]*$/u.test(word.text) ? 1.1 : 1);
     if (isProse) {
@@ -1388,12 +1434,21 @@
         }
       }
     }
+    // Si los dos grosores se parecen mucho, palabra por palabra no es seguro: solo cuenta el renglón entero.
+    if (best.heavy < best.light * 1.3) {
+      for (const { words } of lines) {
+        const known = words.filter(({ bold, text }) => bold !== undefined && /\p{L}/u.test(text));
+        const isTitle = lettersIn(known) > 7 && lettersIn(known.filter(({ bold }) => bold)) > lettersIn(known) * 0.75;
+        for (const word of words) word.bold = isTitle;
+      }
+    }
     for (const { words } of lines) {
       words.forEach((word, i) => {
         if (word.bold !== undefined) return;
         const before = words.slice(0, i).findLast(({ bold }) => bold !== undefined)?.bold;
         const after = words.slice(i + 1).find(({ bold }) => bold !== undefined)?.bold;
-        word.bold = Boolean(before && (after ?? words.length < 3));
+        // «6 meses», «500 horas»: la cifra va como lo que cuenta.
+        word.bold = Boolean((before || /^\d+$/.test(word.text)) && (after ?? (before && words.length < 3)));
       });
     }
   }
@@ -1463,10 +1518,11 @@
   }
 
   /** Separa palabras que Tesseract pega aunque haya un espacio entre ellas. */
-  function splitWord(word, { ink, width }, lineHeight) {
+  function splitWord(word, { ink, width }, lineHeight, usualGap = 0) {
     const { symbols, bbox } = word;
     if (!symbols || symbols.length < 5) return [word];
-    const limit = Math.min(bbox.y1 - bbox.y0, lineHeight) * 0.27;
+    // Entre dos palabras hay un hueco parecido al de las demás de su renglón.
+    const limit = Math.max(Math.min(bbox.y1 - bbox.y0, lineHeight) * 0.27, Math.min(usualGap, lineHeight) * 0.6);
     /** El hueco se mide en la hoja: los recuadros de cada letra que da Tesseract son aproximados. */
     const blankBetween = (before, after) => {
       let [widest, run] = [0, 0];
@@ -1893,7 +1949,7 @@
     const pitch = typewriterPitch(best.lines);
     best.lines = best.lines.map((line) => {
       const words = line.words.filter(isReal);
-      return { ...line, words: pitch ? joinDashes(spaceTypewriter(words, pitch)) : words.flatMap((word) => splitWord(word, best, medianOf(words.map(({ bbox }) => bbox.y1 - bbox.y0)))) };
+      return { ...line, words: pitch ? joinDashes(spaceTypewriter(words, pitch)) : words.flatMap((word) => splitWord(word, best, medianOf(words.map(({ bbox }) => bbox.y1 - bbox.y0)), medianOf(words.slice(1).map(({ bbox }, i) => bbox.x0 - words[i].bbox.x1).filter((gap) => gap > 0)))) };
     }).filter(({ words }) => words.length);
     best.pitch = pitch;
     const column = findProse(best.lines);
@@ -1905,7 +1961,10 @@
     best.lines = unsealed;
     const isSealed = Boolean(sides) && (best.isWorn || pitch > 0 || seals.length > 0);
     best.lines = Caja.fixReading(best.lines, best.isProse, best.isWorn);
-    Object.assign(best, findDrawings(best, best.lines, column));
+    Object.assign(best, findDrawings(best, best.lines, column, isSealed));
+    // Una sola letra o cifra, mucho menor que las demás, es una mota.
+    const usual = medianOf(best.lines.flatMap(({ words }) => words.map(({ bbox }) => bbox.y1 - bbox.y0)));
+    best.lines = best.lines.filter(({ words: [word, next] }) => next || word.text.length > 1 || word.confidence > 85 || word.bbox.y1 - word.bbox.y0 > usual * 0.7);
     best.isCopy = isSealed;
     if (isSealed) {
       // Lo que se sale de la columna es de la hoja de al lado: bordes, sombras y medios sellos.
@@ -1921,12 +1980,20 @@
     }
     if (column && !best.isWorn && !pitch) checkAccents(best, best.lines);
     markUnderlines(best, best.lines);
+    if (!column) {
+      // Las hojas que se dejan como imagen usan también lo que hay en los dibujos; un sello no debe decidir lo demás.
+      markBold(best, best.clear, false);
+      for (const word of best.clear.flatMap(({ words }) => words)) [word.heavy, word.bold] = [word.bold, undefined];
+    }
     if (!column || !pitch) markBold(best, best.lines, Boolean(column)); // En la máquina de escribir, el grosor es la fuerza del golpe
     best.lines = addLeaders(best.lines, best.leaders);
     if (column && !best.isWorn) {
       evenBold(best.lines);
       if (!isSealed) markHidden(best.lines, best.drawings, column);
     }
+    // Solo se borra del dibujo lo que de verdad sale como texto.
+    const written = best.lines.flatMap(({ words }) => words.map(({ bbox }) => bbox));
+    for (const box of best.drawings) if (box.erase) box.erase = box.erase.filter((bbox) => written.some((other) => areNear(bbox, other, -2)));
     delete best.ink;
     delete best.mask;
     delete best.leaders;

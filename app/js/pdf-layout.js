@@ -379,7 +379,12 @@
     const blocks = [];
     let columns = [[], []];
     const flush = () => {
-      blocks.push(...columns.filter((column) => column.length));
+      const [first, second] = columns.map((column) => ({ top: column[0]?.baseline, bottom: column.at(-1)?.baseline }));
+      // El membrete a la derecha y el destinatario debajo, a la izquierda, no son dos columnas: nunca van lado a lado.
+      const shared = Math.min(first.bottom, second.bottom) - Math.max(first.top, second.top);
+      const isBeside = shared > Math.min(first.bottom - first.top, second.bottom - second.top) * 0.5;
+      if (columns[0].length && columns[1].length && !isBeside) blocks.push(columns.flat().sort((a, b) => a.baseline - b.baseline));
+      else blocks.push(...columns.filter((column) => column.length));
       columns = [[], []];
     };
     for (const segment of segments) {
@@ -483,6 +488,7 @@
       // En una copia sellada también, para que sellos y firmas sigan a la altura de su renglón.
       paragraph.keepsLines = isProse && rows.length > 10 && (isCopy || lines.every((line) => line.runs.every(({ font }) => /^Courier/.test(font.family))));
       paragraph.runs = joinLines(lines, paragraph.keepsLines);
+      paragraph.left = bounds.x;
       paragraph.right = bounds.right;
       paragraph.isProse = isProse;
       paragraph.lineHeight = lines.length > 1
@@ -775,7 +781,10 @@
       const goesBelow = /[gjpqyçQ,;]/.test(text);
       return (bbox.y1 - bbox.y0) / ((isTall ? 0.72 : 0.53) + (goesBelow ? 0.2 : 0));
     }).sort((a, b) => a - b);
-    return sizes[sizes.length >> 1] || 0;
+    // La altura engaña si el recuadro abarca una mancha: el ancho le pone un límite.
+    const read = words.filter(({ text, leader }) => !leader && /[\p{L}\p{N}]/u.test(text));
+    const widest = read.reduce((sum, { bbox }) => sum + bbox.x1 - bbox.x0, 0) / read.reduce((sum, { text }) => sum + arialWidth(text), 0);
+    return Math.min(sizes[sizes.length >> 1] || 0, widest * 1.3 || Infinity);
   }
 
   /** Tamaño de cada línea; las parecidas a la más común se igualan a ella. */
@@ -1002,15 +1011,19 @@
       const { size, font, baseline } = pieces[0];
       const strokes = horizontal.filter(({ position, from, to }) => position > baseline - size * 0.3 && position < baseline + size * 0.5
         && pieces.some((piece) => piece.right > from - size * 4 && piece.x < to + size * 4)
-        && !(isProse && to - from < size * 4)); // Junto a un escudo, una rayita es parte de él
+        // Junto a un escudo, una rayita es parte de él; pegada a una palabra, es un dato por llenar.
+        && !(isProse && to - from < size * 4 && !(to - from > size && pieces.some((piece) => Math.min(Math.abs(piece.x - to), Math.abs(piece.right - from)) < size * 0.8))));
       // Si alguna pasa por debajo de palabras, es un subrayado o la línea de una tabla.
-      const isRule = strokes.some(({ from, to }) => pieces.some((piece) => /[\p{L}\p{N}]/u.test(piece.text)
-        && Math.min(piece.right, to) - Math.max(piece.x, from) > size * 0.5));
+      const isRule = strokes.some(({ from, to }) => pieces.some((piece) => {
+        const shared = Math.min(piece.right, to) - Math.max(piece.x, from);
+        return /[\p{L}\p{N}]/u.test(piece.text) && shared > size * 0.5 && shared > Math.min(piece.right - piece.x, to - from) * 0.5;
+      }));
       if (isRule) continue;
       const add = (x, right) => {
         const count = Math.round((right - x) / (arialWidth('_') * size));
         if (count > 1) line.push({ text: '_'.repeat(count), x, right, size, font, baseline });
       };
+      for (const stroke of strokes) stroke.isBlank = true;
       let end = -Infinity; // Una misma raya puede venir dos veces
       for (const { from, to } of strokes.sort((a, b) => a.from - b.from)) {
         // Lo escrito sobre la raya la parte: «__/__/__».
@@ -1050,10 +1063,11 @@
   const lettersOf = (words) => words.reduce((sum, { text }) => sum + text.length, 0);
 
   /** ¿Hay letra a mano, firmas o sellos sobre tablas? Rehacerla como texto corrido la estropearía. */
-  function isComplex(words, { drawings, taken }, tables, scale) {
+  function isComplex(words, { drawings, taken }, tables, scale, splitsTable) {
     if (taken > 0.45) return true; // Los dibujos se llevaron casi todo el texto
     const doubtful = lettersOf(words.filter(({ confidence }) => confidence < HANDWRITTEN));
     if (doubtful > 25 && doubtful > lettersOf(words) * 0.12) return true;
+    if (splitsTable) return true;
     return drawings.some((box) => tables.some(({ columns, top, bottom }) => box.x0 / scale < columns.at(-1).right && box.x1 / scale > columns[0].x
       && box.y0 / scale < bottom - 4 && box.y1 / scale > top + 4));
   }
@@ -1164,23 +1178,33 @@
   const BACKGROUND_SIDE = 2000; // Píxeles: unos 170 ppp en una hoja
 
   /** Como guessFamily, pero cada grupo se mide aparte: un formulario mezcla muchos tamaños. */
-  function guessFormFamily(groups) {
+  function guessFormFamily(groups, isForm = false) {
+    const heights = groups.flat().map(({ bbox }) => bbox.y1 - bbox.y0).sort((a, b) => a - b);
+    const common = heights[heights.length >> 1];
+    const body = groups.map((words) => words.filter(({ bbox }) => Math.abs((bbox.y1 - bbox.y0) / common - 1) < 0.35)); // Sin la letra pequeña ni los títulos
     const spread = (font) => {
-      measure.font = `bold 100px ${font}`;
-      return groups.filter((words) => words.length > 2).reduce((total, words) => {
-        const pairs = words.map(({ text, bbox }) => [bbox.x1 - bbox.x0, measure.measureText(text).width]);
+      return (isForm ? body : groups).filter((words) => words.length > 2).reduce((total, words) => {
+        const pairs = words.map(({ text, bbox, heavy = true }) => {
+          measure.font = `${heavy ? 'bold ' : ''}100px ${font}`;
+          return [bbox.x1 - bbox.x0, measure.measureText(text).width];
+        });
         const ratio = pairs.reduce((sum, [real]) => sum + real, 0) / pairs.reduce((sum, [, natural]) => sum + natural, 0);
         return total + pairs.reduce((sum, [real, natural]) => sum + Math.min(0.2, Math.abs(real / natural / ratio - 1)), 0);
       }, 0);
     };
     // En los formularios manda la letra sin remates: Times solo si está claro.
-    return spread('"Times New Roman", Times, serif') < spread('Arial, Helvetica, sans-serif') * 0.8 ? 'Times New Roman' : 'Arial';
+    const usual = spread('Arial, Helvetica, sans-serif');
+    const [best] = [['Times New Roman', '"Times New Roman", Times, serif'], ['Cambria', 'Cambria, "Times New Roman", serif'], ['Calibri', 'Calibri, Arial, sans-serif']]
+      .map(([name, font]) => ({ name, value: spread(font) })).sort((a, b) => a.value - b.value);
+    return best.value < usual * (isForm ? 0.85 : 0.8) ? best.name : 'Arial';
   }
 
   /** La página como imagen de fondo y, encima, cada texto impreso en su sitio. */
   async function framePage(canvas, lines, scale) {
     const groups = printedGroups(lines, 4 * scale); // Más pequeño, suele ser de un sello
-    const family = guessFormFamily(groups);
+    const family = guessFormFamily(groups, true);
+    const hasBold = groups.flat().some(({ heavy }) => heavy);
+    const usual = lineSizes(groups.map((words) => ({ words }))).sort((a, b) => a - b)[groups.length >> 1] / scale;
     const found = groups.flatMap((words) => {
       const text = words.map((word) => word.text).join(' ');
       const x = words[0].bbox.x0;
@@ -1192,10 +1216,22 @@
       // Un recuadro mucho más alto que su letra abarca algo más: no se sabe dónde está el renglón.
       if (middleOf(words.map(({ bbox }) => bbox.y1 - bbox.y0)) > pixels * 1.4) return [];
       const baseline = middleOf(words.map(({ text, bbox }) => bbox.y1 - (/[gjpqyçQ,;]/.test(text) ? (bbox.y1 - bbox.y0) * 0.2 : 0)));
-      const bold = looksBold(canvas, text, { x, baseline, width: right - x, size: pixels });
+      // Las negritas ya vienen medidas palabra por palabra; en la letra pequeña, el grosor engaña.
+      const isHeavy = hasBold ? size < usual * 0.75 && words.some((word) => word.heavy) && looksBold(canvas, text, { x, baseline, width: right - x, size: pixels })
+        : looksBold(canvas, text, { x, baseline, width: right - x, size: pixels });
+      const runs = [];
+      for (const word of words) {
+        const bold = hasBold && size >= usual * 0.75 ? Boolean(word.heavy) : isHeavy;
+        const last = runs.at(-1);
+        if (last?.font.bold === bold) last.text += ` ${word.text}`;
+        else {
+          if (last) last.text += ' ';
+          runs.push({ text: word.text, font: scanFont(family, bold), size });
+        }
+      }
       // Solo la altura de su renglón, para no llevarse el de arriba ni el de abajo.
       const erase = words.map(({ bbox }) => ({ ...bbox, y0: Math.round(Math.max(bbox.y0, baseline - pixels)), y1: Math.round(Math.min(bbox.y1, baseline + pixels * 0.3)) }));
-      return [{ erase, isShort: lettersOf(words) < 12, frame: { type: 'frame', x: x / scale, right: right / scale, baseline: baseline / scale, size, runs: [{ text, font: scanFont(family, bold), size }] } }];
+      return [{ erase, isShort: lettersOf(words) < 12, frame: { type: 'frame', x: x / scale, right: right / scale, baseline: baseline / scale, size, runs } }];
     });
     const sizes = found.map(({ frame }) => frame.size).sort((a, b) => a - b);
     // Una palabra suelta y mucho mayor que el resto es otro logo.
@@ -1226,6 +1262,8 @@
     } finally {
       if (found?.canvas !== drawn) Caja.freeCanvases(drawn); // Hubo que enderezarla: vale la otra.
     }
+    // El sello que ponen las aplicaciones de escanear no es del documento.
+    found.lines = found.lines.filter(({ words }) => !/^(Escaneado con|Scanned (with|by)) CamScanner$/i.test(words.map(({ text }) => text).join(' ')));
     const { canvas, confidence } = found;
     const width = canvas.width / scale;
     const height = canvas.height / scale;
@@ -1273,11 +1311,20 @@
       ...(rest.size && { seal: toPoints({ x: rest.x, y: rest.y, size: rest.size, label: rest.label, lift: rest.lift }) }),
       ...(rest.layer && { layer: rest.layer, lift: (rest.lift || 0) / scale }),
     });
-    const frames = !onlyText && !found.isProse && isComplex(recognized.flatMap(({ words }) => words), found, tables, scale) && await framePage(canvas, withoutPictures(found.clear), scale);
+    /** Un sello o una firma que se llevó las últimas filas de una tabla: rehecha saldría partida. */
+    const splitsTable = () => {
+      const rows = toRows(segments).filter(({ cells }) => cells.length > 1);
+      return found.drawings.map(toPoints).some((box) => {
+        const inBox = found.clear.flatMap(({ words }) => words).filter((word) => word.confidence >= PRINTED && isIn(box, ...middle(word).map((value) => value / scale)));
+        const above = rows.filter(({ baseline, size, cells }) => baseline < box.y0 + size * 2 && baseline > box.y0 - size * 25 && cells[0].x < box.x1 && cells.at(-1).right > box.x0);
+        return lettersOf(inBox) > 60 && above.length > 3 && above.some(({ baseline, size }) => baseline > box.y0 - size * 4);
+      });
+    };
+    const frames = !onlyText && !found.isProse && isComplex(recognized.flatMap(({ words }) => words), found, tables, scale, splitsTable()) && await framePage(canvas, withoutPictures(found.clear), scale);
     if (!frames && !onlyText) for (const box of found.drawings) eraseText(canvas, box.erase);
     const elements = await buildElements({
       segments, tables, canvas, scale, width, isScan: true, isProse: found.isProse, isCopy: found.isCopy, asSheet,
-      rules: horizontal.map(({ position, from, to }) => ({ x: from, right: to, top: position, bottom: position })),
+      rules: horizontal.filter(({ isBlank }) => !isBlank).map(({ position, from, to }) => ({ x: from, right: to, top: position, bottom: position })),
       pictures: onlyText ? [] : [...pictures, ...found.drawings].map(toBox),
     });
     for (const element of elements) {
@@ -1445,7 +1492,10 @@
       for (const rule of rules.filter(({ x, right }) => right - x > width * 0.15)) {
         const owner = elements.find((element) => element.type === 'paragraph' && element.lines.length === 1 && !element.runs.some(({ font }) => font.underline || font.leader)
           && rule.top > element.bottom && rule.top < element.bottom + element.lines[0].size * 1.1);
-        if (owner) owner.rule = { right: Math.max(rule.right, owner.rule?.right || 0), gap: rule.top - owner.bottom };
+        const [line] = owner?.lines || [];
+        // Del mismo ancho que el texto, es su subrayado.
+        if (owner && rule.top - owner.bottom < line.size * 0.2 && Math.abs(rule.x - line.x) < line.size && Math.abs(rule.right - line.right) < line.size) for (const run of owner.runs) run.font = { ...run.font, underline: true };
+        else if (owner) owner.rule = { right: Math.max(rule.right, owner.rule?.right || 0), gap: rule.top - owner.bottom };
       }
     }
     for (const box of pictures) insert({ type: 'image', ...box, blob: await cropImage(canvas, box, scale) });

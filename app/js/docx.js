@@ -269,11 +269,15 @@
     const first = usesIndent ? twips(paragraph.firstIndent) : 0;
     const { rule, isExact } = paragraph;
     // Un renglón de máquina que no cabe por una letra no debe bajar: puede salirse un poco del margen.
-    const slack = paragraph.keepsLines ? Math.max(0, (margin.right ?? 40) - 12) : 0;
+    const slack = paragraph.keepsLines || (paragraph.lines.length === 1 && runs.some((run) => run.tab)) ? Math.max(0, (margin.right ?? 40) - 12) : 0;
+    // Un texto de varios renglones, centrado o a la derecha se mide con su propio borde, aunque algo suelto llegue más lejos.
+    const isOwn = !rule && !slack && paragraph.right && (align !== 'left' || paragraph.lines.length > 1) && paragraph.lines.every((line) => line.right <= paragraph.right + 2);
+    const own = isOwn ? Math.max(0, twips(margin.end - paragraph.right)) : 0;
+    const start = isOwn && align === 'center' ? Math.max(0, twips(paragraph.left - margin.left)) : left;
     const border = rule ? `<w:pBdr><w:bottom w:val="single" w:sz="8" w:space="${Math.max(1, Math.min(20, Math.round(rule.gap - sizeOf(runs) * DESCENT)))}" w:color="444444"/></w:pBdr>` : '';
     return `<w:p><w:pPr>${border}${tabsXml(paragraph, margin)}`
       + `<w:spacing w:before="${twips(spaceBefore)}" w:after="0" w:line="${twips(lineHeight)}" w:lineRule="${isExact ? 'exact' : 'atLeast'}"/>`
-      + `<w:ind w:left="${left}"${rule ? ` w:right="${Math.max(0, twips(margin.end - rule.right))}"` : slack ? ` w:right="${-twips(slack)}"` : ''} w:firstLine="${Math.max(0, first)}"/>`
+      + `<w:ind w:left="${start}"${rule ? ` w:right="${Math.max(0, twips(margin.end - rule.right))}"` : slack ? ` w:right="${-twips(slack)}"` : own ? ` w:right="${own}"` : ''} w:firstLine="${Math.max(0, first)}"/>`
       + `<w:jc w:val="${align}"/>`
       + `</w:pPr>${runs.flatMap(splitGaps).map((run) => runXml({ ...run, isTab: isLeader(run) || run.tab })).join('')}</w:p>`;
   }
