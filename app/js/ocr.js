@@ -1159,6 +1159,117 @@
     }
   }
 
+  /** Manchas de tinta sueltas de una palabra, también un poco por encima de ella. */
+  function inkParts({ ink, width, height }, box, above) {
+    // Medidas enteras y dentro de la hoja: con fracciones no acabaría nunca.
+    const [x0, x1] = [Math.max(0, Math.floor(box.x0)), Math.min(width, Math.ceil(box.x1))];
+    const [y0, y1] = [Math.floor(box.y0), Math.min(height, Math.ceil(box.y1))];
+    const [top, wide] = [Math.max(0, y0 - above), x1 - x0];
+    if (wide < 1 || y1 <= top) return [];
+    const seen = new Uint8Array(wide * (y1 - top));
+    const parts = [];
+    for (let start = 0; start < seen.length; start += 1) {
+      if (seen[start] || !ink[(top + Math.floor(start / wide)) * width + x0 + start % wide]) continue;
+      const part = { x0: Infinity, x1: 0, y0: Infinity, y1: 0, points: [] };
+      const stack = [start];
+      seen[start] = 1;
+      while (stack.length) {
+        const at = stack.pop();
+        const [x, y] = [at % wide, Math.floor(at / wide)];
+        part.points.push([x0 + x, top + y]);
+        Object.assign(part, { x0: Math.min(part.x0, x0 + x), x1: Math.max(part.x1, x0 + x + 1), y0: Math.min(part.y0, top + y), y1: Math.max(part.y1, top + y + 1) });
+        for (let dy = -1; dy < 2; dy += 1) {
+          for (let dx = -1; dx < 2; dx += 1) {
+            const [nx, ny] = [x + dx, y + dy];
+            const next = ny * wide + nx;
+            if (nx < 0 || ny < 0 || nx >= wide || next >= seen.length || seen[next] || !ink[(top + ny) * width + x0 + nx]) continue;
+            seen[next] = 1;
+            stack.push(next);
+          }
+        }
+      }
+      parts.push(part);
+    }
+    return parts;
+  }
+
+  /** Cuánto sube una marca hacia la derecha, de -1 a 1: un punto da casi 0 y una tilde, bastante más. */
+  function slantOf(canvas, { x0, y0, x1, y1 }) {
+    const [left, top, wide, high] = [Math.max(0, x0 - 2), Math.max(0, y0 - 2), x1 - x0 + 4, y1 - y0 + 3];
+    const { data } = canvas.getContext('2d').getImageData(left, top, wide, high);
+    const light = Array.from({ length: wide * high }, (_, i) => data[i * 4] * 0.3 + data[i * 4 + 1] * 0.59 + data[i * 4 + 2] * 0.11);
+    const paper = [...light].sort((a, b) => b - a)[Math.floor(light.length * 0.15)];
+    const sums = { n: 0, x: 0, y: 0, xx: 0, yy: 0, xy: 0 };
+    light.forEach((value, i) => {
+      const dark = Math.max(0, paper - value - 20);
+      const [x, y] = [i % wide, Math.floor(i / wide)];
+      for (const [key, by] of [['n', 1], ['x', x], ['y', y], ['xx', x * x], ['yy', y * y], ['xy', x * y]]) sums[key] += dark * by;
+    });
+    if (!sums.n) return 0;
+    const [x, y] = [sums.x / sums.n, sums.y / sums.n];
+    return -(sums.xy / sums.n - x * y) / (Math.sqrt((sums.xx / sums.n - x * x) * (sums.yy / sums.n - y * y)) || 1);
+  }
+
+  /**
+   * La tilde de un nombre no se adivina: se mira si está en el papel. «JOSE» pasa a «JOSÉ» si hay una
+   * marca encima de la E, y «SUCESIÓN» a «SUCESION» si encima de la O no hay nada.
+   */
+  function checkAccents(page, lines) {
+    const plain = (text) => text.normalize('NFD').replace(/\u0301/g, '').normalize('NFC');
+    const pending = [];
+    for (const word of lines.flatMap(({ words }) => words)) {
+      const [, before, core] = word.text?.match(/^(\P{L}*)(\p{L}{3,})\P{L}*$/u) || [];
+      if (!core || word.leader) continue;
+      const bare = plain(core);
+      const isCapital = core === core.toUpperCase();
+      if (!isCapital && !/^\p{Lu}\p{Ll}+$/u.test(core)) continue;
+      const tall = word.bbox.y1 - word.bbox.y0;
+      if (tall < 14) continue;
+      const parts = inkParts(page, word.bbox, Math.round(tall * 0.25));
+      const letters = parts.filter((part) => part.y1 - part.y0 > tall * 0.45);
+      if (letters.length < core.length * 0.5) continue;
+      const base = medianOf(letters.map(({ y1 }) => y1));
+      const isNear = (part, size) => part.y1 - part.y0 > size * 0.12 && part.y1 - part.y0 < size * 0.5 && part.x1 - part.x0 > size * 0.08 && part.x1 - part.x0 < size * 0.6 && part.points.length > 6;
+      if (isCapital) {
+        const top = medianOf(letters.map(({ y0 }) => y0));
+        const size = base - top;
+        // Suelta encima de la letra, o pegada a ella: entonces la letra sobresale.
+        const marks = parts.filter((part) => !letters.includes(part) && part.y1 < top + size * 0.2 && part.y1 > top - size * 0.25 && isNear(part, size))
+          .concat(letters.filter((part) => top - part.y0 > size * 0.16));
+        pending.push({ word, before, core, bare, marks, isCapital, top, size });
+      } else {
+        const marks = parts.filter((part) => part.y1 < base - tall * 0.45 && isNear(part, tall));
+        pending.push({ word, before, core, bare, marks });
+      }
+    }
+    const seen = new Map();
+    for (const { core, bare } of pending) if (core !== bare) seen.set(bare, seen.has(bare) && seen.get(bare) !== core ? null : core);
+    for (const { word, before, core, bare, marks, isCapital, top, size } of pending) {
+      const wanted = core === bare ? Caja.accentedName(core) || (isCapital && seen.get(core)) : core;
+      if (!wanted || wanted === bare) continue;
+      const at = [...wanted].findIndex((letter, i) => letter !== bare[i]);
+      // Dónde cae esa letra, según lo que ocupa cada una.
+      const { x0, x1 } = word.bbox;
+      const wide = (text) => Caja.textWidthIn('Bookman Old Style', text);
+      const total = wide(word.text);
+      const middle = x0 + (wide(before + bare.slice(0, at)) + wide(bare[at]) / 2) / total * (x1 - x0);
+      const reach = (x1 - x0) / word.text.length * 0.9;
+      const mark = marks.find((part) => Math.abs((part.x0 + part.x1) / 2 - middle) < reach);
+      // Un punto es redondo; una tilde sube hacia la derecha.
+      const slant = !isCapital && bare[at] === 'i' && mark ? slantOf(page.canvas, mark) : 1;
+      const isMarked = Boolean(mark) && slant > 0.25;
+      // Para quitarla no puede haber nada de tinta encima: la tilde puede tocar la raya del renglón de arriba.
+      const hasInk = () => {
+        for (let y = Math.max(0, Math.round(top - size * 0.35)); y < top - size * 0.1; y += 1) {
+          for (let x = Math.round(middle - reach * 0.6); x < middle + reach * 0.6; x += 1) if (page.ink[y * page.width + x]) return true;
+        }
+        return false;
+      };
+      if (isMarked) word.text = word.text.replace(core, wanted);
+      else if (isCapital ? !marks.length && !hasInk() : slant < 0.15 && Caja.isWord(bare)) word.text = word.text.replace(core, bare);
+    }
+  }
+
   /** Lo que se repite con la misma forma (numerales, títulos, claves) va todo en negrita o todo sin ella. */
   function evenBold(lines) {
     const groups = new Map();
@@ -1808,6 +1919,7 @@
       best.lines = lines;
       best.drawings = [...best.drawings.filter((box) => box.size || !layers.some((layer) => areNear(box, layer, 0))), ...layers];
     }
+    if (column && !best.isWorn && !pitch) checkAccents(best, best.lines);
     markUnderlines(best, best.lines);
     if (!column || !pitch) markBold(best, best.lines, Boolean(column)); // En la máquina de escribir, el grosor es la fuerza del golpe
     best.lines = addLeaders(best.lines, best.leaders);

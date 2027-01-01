@@ -148,6 +148,18 @@
 
   const isGivenName = (text) => NAMES.has(text.toLowerCase());
 
+  // Otros nombres y apellidos que llevan tilde: solo se usan cuando en el papel se ve la marca.
+  const ACCENTED_NAMES = new Map([...NAMES, ...('vásquez beltrán galván marín durán ibáñez rincón roldán calderón cerón león chacón barragán alarcón rendón solís ávila ángeles cárdenas céspedes garcés valdés nájera téllez ordóñez '
+    + 'benítez yáñez mejía macías farías páez sáenz báez cázares tomás nicolás matías moisés sebastián adrián fabián germán efraín martín agustín fermín valentín crispín benjamín raúl saúl rené noé mónica verónica lucía sofía rocío '
+    + 'asunción encarnación jerónimo gerónimo óscar iván darío rubén simón ramón maría joaquín josé jesús víctor andrés inés fátima bárbara débora aarón abrahán absalón anahí belén cándido cándida crisóforo délfica eleázar eufemía '
+    + 'hipólito leónides melitón nazarín plácido próspero sinaí tobías zacarías elías isaías jeremías josías malaquías').split(' ')].filter((name) => name !== plain(name)).map((name) => [plain(name), name]));
+
+  /** «JOSE» -> «JOSÉ», con las mismas mayúsculas; null si no es un nombre que lleve tilde. */
+  function accentedName(text) {
+    const name = ACCENTED_NAMES.get(plain(text));
+    return name ? [...name].map((letter, i) => (isUpper(text[i]) ? letter.toUpperCase() : letter)).join('') : null;
+  }
+
   /** Lo que cuesta creer que lo leído era esta palabra. */
   function wordCost(read, word) {
     const chars = [...read];
@@ -160,5 +172,5 @@
     return row.at(-1);
   }
 
-  Object.assign(Caja, { isGivenName, wordCost, loadWords, isWord, isCommon, similarWords, swapCost });
+  Object.assign(Caja, { isGivenName, accentedName, wordCost, loadWords, isWord, isCommon, similarWords, swapCost });
 })(window.Caja);

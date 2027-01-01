@@ -463,6 +463,9 @@
         // «oluca»: a un nombre de la hoja le falta la inicial.
         const [whole, ...others] = [...clear.keys()].filter((text) => clear.get(text) > 1 && /^\p{Lu}\p{Ll}+$/u.test(text) && text.slice(1) === core);
         if (whole && !others.length) wanted = whole;
+        // «compradera» no existe y solo se parece, en una letra, a una palabra corriente.
+        const [best, second] = wanted === core && core.length > 7 ? Caja.similarWords(core, 0.8) : [];
+        if (best && best.cost <= 0.2 && Caja.isCommon(best.text) && best.text.length === core.length && distance(best.text, core) === 1 && !(second && second.cost - best.cost < 0.3)) wanted = best.text;
       }
       if (wanted !== core) word.text = word.text.replace(core, wanted);
       // «si ala letra» y «PRIMERA C SEGUNDA».
@@ -631,7 +634,7 @@
       if (isProse && words.length === 1 && !TITLES.has(plain(words[0].text)) && TITLES.has(`${plain(words[0].text)}S`) && /^\p{Lu}{7,}$/u.test(words[0].text)) {
         // «A N T E C E D E N T E S»: la última letra separada se pierde.
         words[0].text += 'S';
-        words[0].bbox = { ...words[0].bbox, x1: words[0].bbox.x1 + (words[0].bbox.x1 - words[0].bbox.x0) / (words[0].text.length - 1) };
+        words[0].bbox = { ...words[0].bbox, x1: Math.round(words[0].bbox.x1 + (words[0].bbox.x1 - words[0].bbox.x0) / (words[0].text.length - 1)) };
         words[0].confidence = 80; // Un renglón con solo ese título no puede decir otra cosa
       }
       // «Ú N I C O -»: tras el título con que empieza una cláusula va «.-».
