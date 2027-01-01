@@ -59,6 +59,26 @@
 
   const KINDS = { 18: 'LLLLDDDDDDLLLCCCXD', 13: 'LLLLDDDDDDXXX', 12: 'LLLDDDDDDXXX' };
 
+  const unaccented = (text) => text.normalize('NFD').replace(/\u0301/g, '').normalize('NFC');
+
+  /** «ABCD0101 01HDFXXX09»: una CURP o un RFC leído en dos trozos. */
+  function joinKeys(words) {
+    const result = [];
+    for (const word of words) {
+      const last = result.at(-1);
+      const text = last && !last.leader && !word.leader ? last.text + word.text : '';
+      const read = text.toUpperCase().replace(/[^A-ZÑ&\d]/g, '');
+      const isKey = /^[^\p{L}\p{N}]*[\p{Lu}\d]{3,15}$/u.test(last?.text || '') && /^[\p{Lu}\d]{2,15}[^\p{L}\p{N}]*$/u.test(word.text) && /\d/.test(read)
+        && (read.length === 18 || read.length === 13) && choices(read, KINDS[read.length]).some(read.length === 18 ? isCurp : isRfc);
+      if (!isKey) { result.push(word); continue; }
+      result[result.length - 1] = {
+        ...last, text, read: text, symbols: [], confidence: Math.min(last.confidence, word.confidence, CHANGED),
+        bbox: { x0: last.bbox.x0, x1: word.bbox.x1, y0: Math.min(last.bbox.y0, word.bbox.y0), y1: Math.max(last.bbox.y1, word.bbox.y1) },
+      };
+    }
+    return result;
+  }
+
   function fixKeys(words) {
     const keys = [];
     for (const word of words) {
@@ -86,9 +106,15 @@
         .flatMap((start) => choices(start + key.read.slice(10), KINDS[13])).filter(isRfc);
       if (new Set(found).size === 1) [key.result] = found;
     }
-    for (const { word, read, before, after, options, result } of keys) {
+    for (const key of keys.filter(({ result }) => result)) {
+      // La CURP y el RFC de la misma persona, los dos con su dígito final correcto, se confirman uno al otro.
+      const changes = [...key.result].filter((sign, i) => sign !== key.read[i]).length;
+      key.isConfirmed = key.read.length === key.result.length && changes <= 2
+        && keys.some((other) => other.result && other.result.length !== key.result.length && other.result.slice(0, 10) === key.result.slice(0, 10));
+    }
+    for (const { word, read, before, after, options, result, isConfirmed } of keys) {
       if (!result) { if (options.length) word.confidence = Math.min(word.confidence, CHANGED); continue; }
-      word.confidence = result === read ? VERIFIED : Math.min(word.confidence, CHANGED);
+      word.confidence = result === read || isConfirmed ? VERIFIED : Math.min(word.confidence, CHANGED);
       word.text = before + result + after;
     }
   }
@@ -116,7 +142,7 @@
           y0: Math.min(...parts.map(({ bbox }) => bbox.y0)), y1: Math.max(...parts.map(({ bbox }) => bbox.y1)),
         };
         const joined = { ...first, text: parts.map(({ text }) => text).join(''), bbox: box, symbols: [], confidence: Math.max(...parts.map(({ confidence }) => confidence)) };
-        if (near.length) Object.assign(joined, { text: near[0] + last.text.match(/[^\p{L}]*$/u)[0], confidence: CHANGED });
+        if (near.length) Object.assign(joined, { text: near[0] + last.text.match(/[^\p{L}]*$/u)[0], confidence: 80 });
         // «C E R T I F I C O IC O:»: el final del título, leído otra vez.
         const after = words.slice(start + count);
         const again = after.findIndex(({ text }) => !/^\p{Lu}{1,2}\P{L}*$/u.test(text));
@@ -202,7 +228,7 @@
         // «DEFI FINÍTIVO»: dos trozos que no son nada por separado y juntos casi son una palabra clara.
         const core = ({ text: own }) => own.replace(/[.,:;]$/, '');
         const isPart = (some) => some && /^\p{Lu}{3,}[.,:;]?$/u.test(some.text) && !known.has(core(some)) && some.confidence < 90;
-        const near = isPart(last) && isPart(word) && text.length >= 9 ? [...known].filter((other) => distance(core({ text }), other) <= 2) : [];
+        const near = isPart(last) && isPart(word) && text.length >= 9 ? [...known].filter((other) => distance(unaccented(core({ text })), unaccented(other)) <= 2) : [];
         if (near.length !== 1) { result.push(word); continue; }
         result[result.length - 1] = {
           ...last, text: near[0] + (text.match(/[.,:;]$/)?.[0] || ''), symbols: [], confidence: CHANGED,
@@ -330,6 +356,127 @@
         });
       });
     });
+  }
+
+  const NUMBER_WORDS = new Map([...UNITS.map((text, value) => [text, value]), ...TENS.slice(3).map((text, i) => [text, (i + 3) * 10]),
+    ...HUNDREDS.slice(1).map((text, i) => [text, (i + 1) * 100]), ['cien', 100], ['un', 1], ['mil', 1000]].map(([text, value]) => [text.normalize('NFD').replace(/\p{M}/gu, ''), value]));
+
+  /** ['siete', 'mil', 'veinte'] -> 7020; null si no es un número bien escrito. */
+  function valueOf(texts) {
+    let total = 0;
+    for (const text of texts) {
+      if (text === 'y') continue;
+      const value = NUMBER_WORDS.get(text);
+      if (value === undefined) return null;
+      total = value === 1000 ? Math.max(1, total) * 1000 : total + value;
+    }
+    const spelled = spell(total).map((text) => text.normalize('NFD').replace(/\p{M}/gu, ''));
+    return spelled.join(' ') === texts.join(' ').replace(/^un mil/, 'mil') ? total : null;
+  }
+
+  /**
+   * «CUATRO MIL CIENTO DOCE (4712)»: las letras dicen qué cifra es. Si cuadran, queda
+   * comprobada; si falla un solo signo leído, se corrige y se marca. Después, el número suelto del
+   * membrete («FOLIO N° 4172») se compara con el que lleva su mismo nombre en el texto.
+   */
+  function checkNumbers(lines) {
+    const words = lines.flatMap((line) => line.words).filter(({ text, leader }) => !leader && /[\p{L}\p{N}]/u.test(text));
+    const simple = (text) => lettersOf(text).toLowerCase().normalize('NFD').replace(/\p{M}/gu, '');
+    const isNear = (a, b) => a.length === b.length && [...a].filter((sign, i) => sign !== b[i]).length === 1;
+    const known = [];
+    words.forEach((word, n) => {
+      const [, before, read, after] = word.text.match(/^(\()(\d{1,3}(?:,\d{3})+|\d{1,6})(\)[.,;:]?-?)$/) || [];
+      if (!read) return;
+      let start = n;
+      while (start > 0 && n - start < 9 && (simple(words[start - 1].text) === 'y' || NUMBER_WORDS.has(simple(words[start - 1].text))) && !/[.,;:)]$/.test(words[start - 1].text)) start -= 1;
+      while (start < n && simple(words[start].text) === 'y') start += 1;
+      const value = start < n ? valueOf(words.slice(start, n).map(({ text }) => simple(text))) : null;
+      if (value === null) return;
+      const digits = read.replace(/,/g, '');
+      if (digits === String(value)) word.confidence = VERIFIED;
+      else if (isNear(digits, String(value))) {
+        word.text = before + (read.includes(',') ? String(value).replace(/\B(?=(\d{3})+$)/g, ',') : value) + after;
+        word.confidence = Math.min(word.confidence, CHANGED);
+      } else return;
+      known.push({ value: String(value), labels: words.slice(Math.max(0, start - 2), start).map(({ text }) => simple(text)) });
+    });
+    // «Artículo - 205 - mil doscientos cinco -»: aquí las letras van detrás.
+    words.forEach((word, n) => {
+      if (!/^\d{3,6}$/.test(word.text)) return;
+      let end = n + 1;
+      while (end < words.length && end - n < 10 && (simple(words[end].text) === 'y' || NUMBER_WORDS.has(simple(words[end].text)))) { end += 1; if (/[.,;:)]$/.test(words[end - 1].text)) break; }
+      const value = end - n > 3 ? valueOf(words.slice(n + 1, end).map(({ text }) => simple(text))) : null;
+      if (value === null) return;
+      if (String(value) === word.text) word.confidence = VERIFIED;
+      else if (isNear(word.text, String(value)) || (String(value).endsWith(word.text) && String(value).length === word.text.length + 1)) { word.text = String(value); word.confidence = Math.min(word.confidence, CHANGED); }
+    });
+    words.forEach((word, n) => {
+      if (!/^\d{3,6}$/.test(word.text) || !/^N[°º]$/.test(words[n - 1]?.text)) return;
+      const label = simple(words[n - 2]?.text || '');
+      const same = [...new Set(known.filter(({ labels }) => label.length > 3 && labels.includes(label)).map(({ value }) => value))];
+      const near = same.filter((value) => isNear(word.text, value));
+      if (same.includes(word.text)) word.confidence = VERIFIED;
+      else if (near.length === 1) { [word.text] = near; word.confidence = Math.min(word.confidence, CHANGED); }
+    });
+  }
+
+  /** «I.», «III.-» seguidos, con un «I.» donde toca «II.-»: los numerales van en orden. */
+  function fixSequence(lines) {
+    const found = lines.map(({ words }) => words.find(({ text, leader }) => !leader && /[\p{L}\p{N}]/u.test(text)))
+      .map((word) => ({ word, roman: word?.text.match(/^([IVX]+)\.-?$/)?.[1] })).filter(({ roman }) => roman);
+    const ROMANS = 'I II III IV V VI VII VIII IX X XI XII XIII XIV XV XVI XVII XVIII XIX XX'.split(' ');
+    const isDashed = found.filter(({ word }) => word.text.endsWith('-')).length > found.length / 2;
+    found.forEach(({ word, roman }, i) => {
+      const [last, next] = [found[i - 1], found[i + 1]].map((other) => (other ? ROMANS.indexOf(other.roman) : -1));
+      const wanted = last >= 0 && next === last + 2 ? ROMANS[last + 1] : roman;
+      if (wanted !== roman && distance(wanted, roman) > 2) return;
+      word.text = wanted + (isDashed ? '.-' : word.text.slice(roman.length));
+      found[i].roman = wanted;
+      if (ROMANS.indexOf(wanted) === last + 1) word.confidence = Math.max(word.confidence, 90);
+    });
+  }
+
+  /** Detalles de una hoja que se lee bien: tildes, comillas y letras sueltas. */
+  function polish(lines) {
+    const base = (text) => text.normalize('NFD').replace(/[\u0300\u0301]/g, '').normalize('NFC');
+    const words = lines.flatMap((line) => line.words).filter(({ leader }) => !leader);
+    const clear = new Map();
+    for (const { text, confidence } of words) if (confidence >= 85 && lettersOf(text).length > 3) clear.set(lettersOf(text), (clear.get(lettersOf(text)) || 0) + 1);
+    // Parejas que se leen claras: «JUICIO DEFINITIVO» confirma a otra igual que costó leer.
+    const pairs = new Set(words.slice(1).filter(({ confidence }) => confidence >= 85).map((word) => `${lettersOf(words[words.indexOf(word) - 1].text)} ${lettersOf(word.text)}`));
+    words.forEach((word, n) => {
+      if (lettersOf(word.text).length > 7 && /^\p{L}+[.,:;]?$/u.test(word.text) && pairs.has(`${lettersOf(words[n - 1]?.text || '')} ${lettersOf(word.text)}`)) word.confidence = Math.max(word.confidence, 80);
+      // «del predio El cual» y «quien de, en vida»: ni esa mayúscula ni esa coma pueden ir ahí.
+      if (word.text === 'El' && /^\p{Ll}{3,}$/u.test(words[n - 1]?.text) && /^\p{Ll}{3,}/u.test(words[n + 1]?.text)) word.text = 'el';
+      if (word.text === 'de,' && /^\p{L}/u.test(words[n + 1]?.text)) word.text = 'de';
+      // «(80.50 M².)» y «($900.00 M.N.)»
+      if (/^(M[²2]\.?|M\.N\.)\)[.,;:]*$/.test(word.text) && /\d$/.test(words[n - 1]?.text)) word.confidence = Math.max(word.confidence, 90);
+      // «ANA 0 LUIS»: un cero solo entre dos palabras es la «o».
+      if (word.text === '0' && /^\p{L}{3,}$/u.test(words[n - 1]?.text) && /^\p{L}{3,}/u.test(words[n + 1]?.text)) { word.text = 'o'; word.confidence = Math.max(word.confidence, 80); }
+      const core = lettersOf(word.text);
+      if (!core || !word.text.includes(core)) return;
+      const isLower = core === core.toLowerCase();
+      let wanted = core;
+      const [before, after] = [words[n - 1]?.text || '', words[n + 1]?.text || ''];
+      if (isLower && core !== base(core) && !Caja.isWord(core) && Caja.isCommon(base(core))) wanted = base(core); // «tódo»
+      if (wanted === core && isLower && core.length > 4 && !Caja.isWord(core)) {
+        // «oluca»: a un nombre de la hoja le falta la inicial.
+        const [whole, ...others] = [...clear.keys()].filter((text) => clear.get(text) > 1 && /^\p{Lu}\p{Ll}+$/u.test(text) && text.slice(1) === core);
+        if (whole && !others.length) wanted = whole;
+      }
+      if (wanted !== core) word.text = word.text.replace(core, wanted);
+      // «si ala letra» y «PRIMERA C SEGUNDA».
+      if (word.text === 'ala' && /^letra\P{L}*$/u.test(after)) word.text = 'a la';
+      if (word.text === 'C' && /^\p{Lu}{4,}$/u.test(before) && /^\p{Lu}{4,}/u.test(after)) word.text = 'O';
+      // «“mil»: una mota leída como comilla que nadie cierra.
+      if (/^[“"]\p{Ll}/u.test(word.text) && !words.slice(n, n + 25).some(({ text }, i) => /[”"]/.test(i ? text : text.slice(1)))) word.text = word.text.slice(1);
+      word.text = word.text.replace(/^(\p{Lu}{4,}),-$/u, '$1.-');
+      // Leída tal cual y además corriente o repetida en la hoja: no hace falta revisarla.
+      if (word.text === word.read && word.confidence >= (core.length > 7 ? 30 : 55) && core.length > 5 && !/\d/.test(word.text) && (Caja.isCommon(core) || clear.has(core))) word.confidence = Math.max(word.confidence, 80);
+    });
+    // Un renglón con una o dos letras sueltas es una marca del papel.
+    return lines.filter((line) => line.words.length !== 1 || line.words[0].leader || !/^\P{L}*(\p{Ll}|\p{L}\p{Ll})\P{L}*$/u.test(line.words[0].text)
+      || /\d/.test(line.words[0].text) || Caja.isCommon(lettersOf(line.words[0].text)));
   }
 
   /**
@@ -471,7 +618,9 @@
   /** Repasa los renglones leídos de una hoja. `isProse`: es un texto corrido, como una escritura. */
   function fixReading(lines, isProse, isCopy = false) {
     const all = lines.flatMap(({ words }) => words);
-    fixKeys(all);
+    for (const word of all) word.read = word.text;
+    if (isProse) for (const line of lines) line.words = joinKeys(line.words);
+    fixKeys(lines.flatMap(({ words }) => words));
     if (isProse) { fixCapitals(all); fixBroken(all); }
     const names = new Map();
     for (const { text } of all) { const name = text.replace(/[.,:;]$/, ''); if (/^\p{Lu}{4,}$/u.test(name)) names.set(name, (names.get(name) || 0) + 1); }
@@ -480,10 +629,15 @@
     const fixed = lines.map((line) => {
       const words = isProse ? joinSplit(joinTitle(line.words), known) : line.words;
       if (isProse && words.length === 1 && !TITLES.has(plain(words[0].text)) && TITLES.has(`${plain(words[0].text)}S`) && /^\p{Lu}{7,}$/u.test(words[0].text)) {
-        // «A N T E C E D E N T E S»: la última letra separada se pierde. Queda marcada para revisarla.
+        // «A N T E C E D E N T E S»: la última letra separada se pierde.
         words[0].text += 'S';
-        words[0].confidence = Math.min(words[0].confidence, CHANGED);
+        words[0].bbox = { ...words[0].bbox, x1: words[0].bbox.x1 + (words[0].bbox.x1 - words[0].bbox.x0) / (words[0].text.length - 1) };
+        words[0].confidence = 80; // Un renglón con solo ese título no puede decir otra cosa
       }
+      // «Ú N I C O -»: tras el título con que empieza una cláusula va «.-».
+      if (isProse && words.length > 3 && TITLES.has(plain(words[0].text))) words[0].text = words[0].text.replace(/^(\p{Lu}+)-$/u, '$1.-');
+      // «III.- - PROPIEDAD»: el guion ya va con el numeral.
+      if (isProse && words.length > 3 && words[1].text === '-' && /^[IVX]+\.-?$/.test(words[0].text)) { words[0].text = words[0].text.replace(/-?$/, '-'); words.splice(1, 1); }
       // Una mancha leída como comilla que nadie cierra: «“CAPITULO».
       if (isProse && /^[“"‘'«]\p{Lu}+$/u.test(words[0]?.text) && TITLES.has(plain(words[0].text))) words[0].text = words[0].text.slice(1);
       if (isProse && words.length > 1) fixRoman(words.find(({ text }) => /[\p{L}\p{N}]/u.test(text)) || words[0]);
@@ -501,7 +655,11 @@
       return { ...line, words };
     });
     if (isProse) fixWords(fixed, isCopy); // Un recibo o una tabla llevan claves y marcas que no son palabras
-    return fixed.filter(({ words }) => words.length);
+    const result = fixed.filter(({ words }) => words.length);
+    if (!isProse) return result;
+    checkNumbers(result);
+    fixSequence(result);
+    return isCopy ? result : polish(result);
   }
 
   /** ¿Es una CURP o un RFC completo, con su dígito final correcto? */

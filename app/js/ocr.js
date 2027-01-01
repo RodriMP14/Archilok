@@ -530,6 +530,7 @@
         if (next?.leader) {
           word.text = word.text.replace(/,(-?)$/, '.$1');
           // «lo siguiente:- - - -»: el primer guion va pegado a la frase.
+          if (line.words[0].leader) word.text = word.text.replace(/(\p{Lu})-$/u, '$1');
           if (/[.:]$/.test(word.text) && next.bbox.x0 - word.bbox.x1 < next.gap * 0.8) word.text += '-';
         }
         if (line.words[i - 1]?.leader) word.text = word.text.replace(/^-+(?=\p{L})/u, '');
@@ -744,9 +745,16 @@
     if (column) areas = areas.filter((area) => (area.x1 - area.x0) * (area.y1 - area.y0) < width * height * 0.12);
 
     const kept = new Set(rest.flatMap((part) => part.words));
+    // Un código o un sello tupido encima de una palabra se deja entero: borrarla le haría un hueco.
+    const isBuried = ({ x0, y0, x1, y1 }, box) => {
+      let count = 0;
+      const [from, to] = [Math.max(x0, box.x0), Math.min(x1, box.x1)];
+      for (let y = y0 >> 1; y < y1 >> 1; y += 1) for (let x = from >> 1; x < to >> 1; x += 1) if (drawn.has(labels[y * columns + x])) count += 1;
+      return count * 4 > (to - from) * (y1 - y0) * 0.2;
+    };
     const drawings = areas.map((area) => {
       const box = { x0: Math.max(0, area.x0 - 6), y0: Math.max(0, area.y0 - 6), x1: Math.min(width, area.x1 + 6), y1: Math.min(height, area.y1 + 6) };
-      return { ...box, erase: [...kept].map(({ bbox }) => bbox).filter((bbox) => areNear(box, bbox, 0)) };
+      return { ...box, erase: [...kept].map(({ bbox }) => bbox).filter((bbox) => areNear(box, bbox, 0) && !(column && isBuried(bbox, box))) };
     });
     const remaining = lines.map((line) => {
       const left = line.words.filter((word) => kept.has(word));
@@ -1148,6 +1156,54 @@
         }
         word.underline = count > (x1 - x0) * 0.6;
       }
+    }
+  }
+
+  /** Lo que se repite con la misma forma (numerales, títulos, claves) va todo en negrita o todo sin ella. */
+  function evenBold(lines) {
+    const groups = new Map();
+    const add = (key, word) => { if (!groups.has(key)) groups.set(key, []); groups.get(key).push(word); };
+    for (const { words } of lines) {
+      const own = words.filter(({ leader }) => !leader);
+      const isCentered = words[0]?.leader && words.at(-1)?.leader && own.length < 9;
+      own.forEach((word, i) => {
+        if (!i && /^[IVX]+\.-?$/.test(word.text)) add('numeral', word);
+        else if (!i && !isCentered && /^\p{Lu}{5,}\.-$/u.test(word.text)) add('numeral', word);
+        else if (isCentered && /^\p{Lu}{4,}/u.test(word.text)) add('centrado', word);
+        else if (/^\P{L}*[A-ZÑ&]{3,4}\d{6}[A-Z\d]{3,8}\P{L}*$/u.test(word.text)) add('clave', word);
+        else if (/^\(\p{Lu}{2,}\)/u.test(word.text)) add(word.text.replace(/[^\p{L}]/gu, ''), word);
+      });
+      // «y» entre dos palabras normales no va sola en negrita.
+      own.forEach((word, i) => { if (word.bold && /^\p{Ll}{1,2}$/u.test(word.text) && own[i - 1]?.bold === false && own[i + 1]?.bold === false) word.bold = false; });
+    }
+    // Un título subrayado que sigue en el renglón de abajo es uno solo.
+    const isTitle = ({ text, underline, leader }) => !leader && underline && !/\p{Ll}{3}/u.test(text);
+    lines.slice(1).forEach(({ words }, i) => {
+      const above = lines[i].words;
+      const from = above.length - [...above].reverse().findIndex((word) => !isTitle(word));
+      const to = words.findIndex((word) => !isTitle(word));
+      const run = from > above.length ? [] : [...above.slice(from), ...words.slice(0, to < 0 ? words.length : to)];
+      if (from < above.length && to !== 0 && run.filter(({ bold }) => bold).length * 3 >= run.length) for (const word of run) if (/\p{Lu}{2}/u.test(word.text)) word.bold = true;
+    });
+    for (const group of groups.values()) {
+      const count = group.filter(({ bold }) => bold).length;
+      if (group.length > 2 && Math.max(count, group.length - count) >= group.length * 0.6) for (const word of group) word.bold = count * 2 > group.length;
+    }
+  }
+
+  /** Un sello o un código que tapa el final de un renglón: ahí falta texto, y se marca para revisarlo. */
+  function markHidden(lines, drawings, column) {
+    const tall = medianOf(lines.flatMap(({ words }) => words.map(({ bbox }) => bbox.y1 - bbox.y0)));
+    for (const { words } of lines) {
+      const last = words.at(-1);
+      if (!last || last.leader) continue;
+      const middle = (last.bbox.y0 + last.bbox.y1) / 2;
+      const isHidden = drawings.some((box) => middle > box.y0 && middle < box.y1 && box.x0 < column.x1 - tall && box.x1 > column.x1 - tall && last.bbox.x1 > box.x0 - tall * 1.5 && last.bbox.x1 < box.x1);
+      if (!isHidden) continue;
+      // «baj»: si solo le falta una letra, y con ella hay una única palabra corriente, es esa.
+      const wholes = /^\p{Ll}{3,}$/u.test(last.text) && !Caja.isWord(last.text) ? [...'aeiounrsl'].map((letter) => last.text + letter).filter(Caja.isCommon) : [];
+      if (wholes.length === 1) [last.text] = wholes;
+      last.confidence = Math.min(last.confidence, 50);
     }
   }
 
@@ -1755,6 +1811,10 @@
     markUnderlines(best, best.lines);
     if (!column || !pitch) markBold(best, best.lines, Boolean(column)); // En la máquina de escribir, el grosor es la fuerza del golpe
     best.lines = addLeaders(best.lines, best.leaders);
+    if (column && !best.isWorn) {
+      evenBold(best.lines);
+      if (!isSealed) markHidden(best.lines, best.drawings, column);
+    }
     delete best.ink;
     delete best.mask;
     delete best.leaders;

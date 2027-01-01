@@ -269,7 +269,7 @@
     const first = usesIndent ? twips(paragraph.firstIndent) : 0;
     const { rule, isExact } = paragraph;
     // Un renglón de máquina que no cabe por una letra no debe bajar: puede salirse un poco del margen.
-    const slack = paragraph.keepsLines && !runs.some(isLeader) ? Math.max(0, (margin.right ?? 40) - 12) : 0;
+    const slack = paragraph.keepsLines ? Math.max(0, (margin.right ?? 40) - 12) : 0;
     const border = rule ? `<w:pBdr><w:bottom w:val="single" w:sz="8" w:space="${Math.max(1, Math.min(20, Math.round(rule.gap - sizeOf(runs) * DESCENT)))}" w:color="444444"/></w:pBdr>` : '';
     return `<w:p><w:pPr>${border}${tabsXml(paragraph, margin)}`
       + `<w:spacing w:before="${twips(spaceBefore)}" w:after="0" w:line="${twips(lineHeight)}" w:lineRule="${isExact ? 'exact' : 'atLeast'}"/>`
