@@ -172,7 +172,22 @@
     }));
   }
 
-  function tidyScans(pages) {
+  /** Si casi todo el documento es una copia gastada, lo del margen en las demás hojas también es de la hoja de al lado. */
+  function dropNeighbours(pages) {
+    const scans = pages.filter(({ recognized, isFramed }) => recognized && !isFramed);
+    if (scans.length < 4 || scans.filter(({ isCopy }) => isCopy).length < scans.length * 0.7) return pages;
+    return pages.map((page) => {
+      if (!scans.includes(page) || page.isCopy) return page;
+      const lines = page.elements.filter(({ type }) => type === 'paragraph').flatMap((element) => element.lines).filter(({ x, right }) => right - x > page.width * 0.4);
+      if (lines.length < 10) return page;
+      const [left, right] = [medianOf(lines.map((line) => line.x)), medianOf(lines.map((line) => line.right))];
+      const isOut = (element) => element.type === 'image' && !element.seal && (element.x < left - 8 || element.right > right + 8);
+      return { ...page, elements: page.elements.filter((element) => !isOut(element)) };
+    });
+  }
+
+  function tidyScans(all) {
+    const pages = dropNeighbours(all);
     const sheets = pages.map((page, index) => {
       const body = page.isFramed || page.elements.some(({ type }) => type === 'table') ? [] : page.elements.filter(({ isExact }) => isExact);
       const lines = body.flatMap((element) => element.lines);
@@ -201,13 +216,18 @@
         const moved = places.get(element);
         if (!body.includes(element)) return moved;
         const text = texts.get(element);
+        // Los renglones de un membrete van más juntos que los de la escritura.
+        const isHead = page.elements.some(({ seal, bottom }) => seal && element.top < bottom);
+        const before = isHead && body[body.indexOf(element) - 1];
+        const close = before && element.lines.length === 1 ? element.lines[0].baseline - before.lines.at(-1).baseline : Infinity;
+        const own = close > 0 && close < lineHeight * 0.85 ? Math.max(size, close) : lineHeight;
         const score = text && sameBreaks(text, width, common);
         // Un párrafo que no cuadra se ajusta un poco él solo; a la vista no se nota.
         const near = score < text?.starts.length && bestTracking([text], width, steps(common - 0.15, common + 0.15), common);
         const tracking = near && near.score > score ? near.tracking : common;
         const isFlush = Math.abs(moved.indent - newLeft) < size;
         return {
-          ...moved, lineHeight, right: newLeft + width, ...(isFlush && { indent: newLeft, firstIndent: moved.firstIndent < size * 0.6 ? 0 : moved.firstIndent }),
+          ...moved, lineHeight: own, right: newLeft + width, ...(isFlush && { indent: newLeft, firstIndent: moved.firstIndent < size * 0.6 ? 0 : moved.firstIndent }),
           runs: moved.runs.map((run) => ({ ...run, size: Math.abs(run.size - element.lines[0].size) < 0.1 ? size : run.size, font: isBodyRun(run) || isLeader(run) ? { ...run.font, tracking } : run.font })),
         };
       });
@@ -361,6 +381,29 @@
     return element.rows.reduce((sum, row) => sum + 2 + 1.25 * Math.max(0, ...row.flat().map((segment) => segment.size)), 0);
   }
 
+  /** Si los renglones de una escritura no caben en la hoja, se juntan un poco: dos no pueden irse solos a otra. */
+  function fitPage(elements, room) {
+    const exact = elements.filter(({ isExact }) => isExact);
+    const taken = exact.reduce((sum, element) => sum + heightInWord(element), 0);
+    const others = elements.filter((element) => !element.isExact).reduce((sum, element) => sum + heightInWord(element), 0);
+    const scale = (room - others) / taken;
+    if (!exact.length || scale >= 1 || scale < 0.8) return elements;
+    return elements.map((element) => (element.isExact ? { ...element, lineHeight: element.lineHeight * scale } : element));
+  }
+
+  /**
+   * Al emparejar los renglones, el texto sube o baja un poco: cada imagen suelta se mueve lo mismo que
+   * el texto que tiene a su altura. `marks`: [{ y, drift }], de arriba abajo.
+   */
+  function followText(image, marks) {
+    const y = (image.top + image.bottom) / 2;
+    const next = marks.findIndex((mark) => mark.y >= y);
+    const [before, after] = [marks[next < 0 ? marks.length - 1 : Math.max(0, next - 1)], marks[next < 0 ? marks.length - 1 : next]];
+    const part = after.y > before.y ? Math.max(0, Math.min(1, (y - before.y) / (after.y - before.y))) : 0;
+    const drift = Math.max(-image.top, before.drift + (after.drift - before.drift) * part);
+    return { ...image, top: image.top + drift, bottom: image.bottom + drift };
+  }
+
   const END_XML = '<w:p><w:pPr><w:spacing w:before="0" w:after="0" w:line="20" w:lineRule="exact"/></w:pPr></w:p>';
 
   function pageXml(page, addImage, isLast) {
@@ -370,13 +413,15 @@
       return endPage(floatingXml(page.elements.filter(({ type }) => type === 'image'), addImage, margin) + frames, sectionXml(page, margin), isLast);
     }
     const floating = page.elements.filter((element) => element.floating);
-    const elements = page.elements.filter((element) => !element.floating);
-    const margin = pageMargins({ ...page, elements });
+    const flowing = page.elements.filter((element) => !element.floating);
+    const margin = pageMargins({ ...page, elements: flowing });
+    const elements = page.isTidy ? fitPage(flowing, page.height - margin.top - margin.bottom - 20) : flowing;
     const maxSpace = floating.length ? page.height : 60; // El texto debe calzar con lo que va suelto
     let cursor = margin.top + (floating.length ? 1 : 0); // Altura a la que Word va colocando lo siguiente
     let previousTop = 0;
     let above = null;
-    const body = floatingXml(floating, addImage, margin) + elements.map((element) => {
+    const marks = [];
+    const body = elements.map((element) => {
       if (element.top < previousTop) cursor = element.top; // Empieza otra columna
       previousTop = element.top;
       const height = heightInWord(element);
@@ -392,11 +437,16 @@
       above = element;
       const space = Math.max(0, Math.min(maxSpace, gap, room));
       cursor += space + height;
+      if (page.isTidy && element.isExact) {
+        const descent = sizeOf(element.runs) * DESCENT;
+        marks.push({ y: element.lines[0].baseline, drift: cursor - height + element.lineHeight - descent - element.lines[0].baseline }, { y: element.bottom, drift: cursor - descent - element.bottom });
+      }
       if (element.type === 'table') return spacerXml(space) + tableXml(element, margin);
       if (element.type === 'image') return spacerXml(space) + imageXml(element, addImage(element.blob), margin, page);
       return paragraphXml(element, space, margin);
     }).join('');
-    return endPage(body, sectionXml(page, margin), isLast, true);
+    const images = marks.length ? floating.map((image) => followText(image, marks)) : floating;
+    return endPage(floatingXml(images, addImage, margin) + body, sectionXml(page, margin), isLast, true);
   }
 
   /** El salto de sección vive en un párrafo mínimo al final de cada página. */

@@ -13,6 +13,7 @@ licencia; el resto del programa es de RodriMP14 (ver LICENCIA.txt).
   docx-preview                Apache-2.0    https://github.com/VolodymyrBaydalka/docxjs
   TensorFlow.js               Apache-2.0    https://github.com/tensorflow/tfjs
   Tesseract y tesseract.js    Apache-2.0    https://github.com/tesseract-ocr/tesseract
+    ocr-gastado.js            Apache-2.0    tessdata_best (español), reentrenado para Archilok
     incluye Leptonica         BSD-2-Clause  https://github.com/DanBloomberg/leptonica
   Real-ESRGAN (pesos)         BSD-3-Clause  https://github.com/xinntao/Real-ESRGAN
   Microsoft WebView2          BSD           https://aka.ms/webview

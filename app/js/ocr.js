@@ -18,6 +18,7 @@
   function workerMain() {
     let tesseract;
     let api;
+    let worn; // El que lee copias gastadas; se prepara la primera vez que hace falta
 
     async function load({ wasm, languages }) {
       tesseract = await TesseractCore({
@@ -33,9 +34,15 @@
       api.SetVariable('tessedit_pageseg_mode', '3'); // Distribución automática
     }
 
-    function setImage(image) {
+    function loadWorn(data) {
+      tesseract.FS.writeFile('gastado.traineddata', new Uint8Array(data));
+      worn = new tesseract.TessBaseAPI();
+      if (worn.Init(null, 'gastado', 1) === -1) throw new Error('Tesseract no pudo cargar el lector de copias gastadas');
+    }
+
+    function setImage(image, reader = api) {
       tesseract.FS.writeFile('/input', new Uint8Array(image));
-      if (api.SetImageFile(1, 0) === 1) throw new Error('Tesseract no pudo leer la imagen');
+      if (reader.SetImageFile(1, 0) === 1) throw new Error('Tesseract no pudo leer la imagen');
     }
 
     /** Inclinación de las líneas de texto, en radianes. */
@@ -47,17 +54,18 @@
     }
 
     /** `mode`: 3, distribución automática; 6, un solo bloque de renglones; 7, un solo renglón. */
-    function recognize(image, mode) {
-      api.SetVariable('tessedit_pageseg_mode', mode);
-      setImage(image);
-      api.Recognize(null);
-      return { confidence: api.MeanTextConf(), blocks: JSON.parse(api.GetJSONText()).blocks || [] };
+    function recognize(image, mode, reader) {
+      reader.SetVariable('tessedit_pageseg_mode', mode);
+      setImage(image, reader);
+      reader.Recognize(null);
+      return { confidence: reader.MeanTextConf(), blocks: JSON.parse(reader.GetJSONText()).blocks || [] };
     }
     onmessage = async ({ data }) => {
       try {
         if (data.wasm) await load(data);
+        if (data.worn) loadWorn(data.worn);
         if (data.skewOf) postMessage({ result: measureSkew(data.skewOf) });
-        else postMessage({ result: data.image ? recognize(data.image, data.mode) : true });
+        else postMessage({ result: data.image ? recognize(data.image, data.mode, data.isWorn && worn ? worn : api) : true });
       } catch (error) {
         postMessage({ error: String(error?.message || error) });
       }
@@ -116,6 +124,36 @@
     await ask(worker, { wasm: decodeBase64(wasm), languages });
     URL.revokeObjectURL(url);
     return worker;
+  }
+
+  /**
+   * El lector de copias gastadas es el de español con otra red, entrenada con letra de máquina
+   * borrosa y con motas. Solo se guarda la red: lo demás se toma del archivo de español.
+   */
+  function withNetwork(spanish, network) {
+    const NETWORK = 17; // Parte del archivo: lstm
+    const view = new DataView(spanish);
+    const count = view.getInt32(0, true);
+    const starts = Array.from({ length: count }, (_, i) => Number(view.getBigInt64(4 + i * 8, true)));
+    const end = Math.min(...starts.filter((start) => start > starts[NETWORK]));
+    const change = network.byteLength - (end - starts[NETWORK]);
+    const result = new Uint8Array(spanish.byteLength + change);
+    result.set(new Uint8Array(spanish, 0, starts[NETWORK]));
+    result.set(new Uint8Array(network), starts[NETWORK]);
+    result.set(new Uint8Array(spanish, end), end + change);
+    const out = new DataView(result.buffer);
+    starts.forEach((start, i) => { if (start > starts[NETWORK]) out.setBigInt64(4 + i * 8, BigInt(start + change), true); });
+    return result.buffer;
+  }
+
+  const prepared = new WeakSet(); // Motores que ya tienen el lector de copias gastadas
+
+  async function prepareWorn(worker) {
+    if (prepared.has(worker)) return;
+    await Caja.loadScript('vendor/ocr-gastado.js');
+    const [spanish, network] = await Promise.all([Caja.ocrLanguages.spa, Caja.ocrWorn].map((text) => gunzip(decodeBase64(text))));
+    await ask(worker, { worn: withNetwork(spanish, network) });
+    prepared.add(worker);
   }
 
   /** Reserva un motor libre (o arranca otro) mientras dura `work`. */
@@ -721,6 +759,308 @@
     return { drawings, lines: remaining, clear, taken: 1 - lettersIn(rest) / Math.max(1, lettersIn(parts)) };
   }
 
+  // --- Sellos de una copia gastada ---------------------------------------------------
+
+  const CELLS = 300; // Los sellos se buscan en la hoja reducida a este ancho
+  const SEAL = 0.18; // Cuánto más oscuro que su entorno es, como poco, un sello
+
+  /**
+   * Sellos redondos: discos más oscuros que lo que los rodea, y parejos hacia todos los lados.
+   * Devuelve [{ x, y, r }] en píxeles de la hoja, del más claro al más dudoso.
+   */
+  function findDiscs({ canvas, width, height }) {
+    // La tinta de siempre se mide contra su entorno, y un sello lleno quedaría hueco: aquí, contra el papel.
+    const { data } = canvas.getContext('2d').getImageData(0, 0, width, height);
+    const light = new Uint8Array(width * height);
+    const histogram = new Uint32Array(256);
+    for (let i = 0; i < light.length; i += 1) {
+      light[i] = data[i * 4] * 0.3 + data[i * 4 + 1] * 0.59 + data[i * 4 + 2] * 0.11;
+      histogram[light[i]] += 1;
+    }
+    let paper = 255;
+    for (let seen = histogram[255]; paper > 0 && seen < light.length * 0.3; seen += histogram[paper]) paper -= 1;
+    const dark = paper * 0.66;
+    const cell = width / CELLS;
+    const rows = Math.floor(height / cell);
+    const wide = CELLS + 1;
+    const counts = new Float64Array(wide * (rows + 1));
+    for (let y = 0; y < height; y += 1) {
+      const row = Math.floor(y / cell);
+      if (row >= rows) break;
+      for (let x = 0; x < width; x += 1) if (light[y * width + x] < dark) counts[(row + 1) * wide + Math.min(CELLS, Math.floor(x / cell) + 1)] += 1 / (cell * cell);
+    }
+    const cells = counts.slice();
+    for (let y = 1; y <= rows; y += 1) for (let x = 1; x <= CELLS; x += 1) counts[y * wide + x] += counts[(y - 1) * wide + x] + counts[y * wide + x - 1] - counts[(y - 1) * wide + x - 1];
+    const amount = (x, y, half) => {
+      const [x0, x1] = [Math.max(0, Math.round(x - half)), Math.min(CELLS, Math.round(x + half))];
+      const [y0, y1] = [Math.max(0, Math.round(y - half)), Math.min(rows, Math.round(y + half))];
+      if (x1 <= x0 || y1 <= y0) return 0;
+      return (counts[y1 * wide + x1] - counts[y1 * wide + x0] - counts[y0 * wide + x1] + counts[y0 * wide + x0]) / ((x1 - x0) * (y1 - y0));
+    };
+    const turns = Array.from({ length: 16 }, (_, i) => [Math.cos(i * Math.PI / 8), Math.sin(i * Math.PI / 8)]);
+    const around = (x, y, r, half) => turns.map(([a, b]) => amount(x + a * r, y + b * r, half));
+    const sum = (values) => values.reduce((total, value) => total + value, 0);
+    const found = [];
+    for (let r = CELLS * 0.055; r <= CELLS * 0.1; r += CELLS * 0.0075) {
+      for (let y = r; y < rows - r; y += 2) {
+        for (let x = r; x < CELLS - r; x += 2) {
+          if (amount(x, y, r * 0.3) < 0.12 || amount(x, y, r * 0.7) < SEAL * 0.6) continue;
+          const inside = [...around(x, y, r * 0.5, r * 0.17), ...around(x, y, r * 0.84, r * 0.12)].sort((a, b) => a - b);
+          const outside = around(x, y, r * 1.22, r * 0.12).sort((a, b) => a - b).slice(0, 12);
+          const score = Math.min(inside[6] * 1.6, sum(inside) / 32) - sum(outside) / 12;
+          if (score >= SEAL * 0.7) found.push({ x, y, r, score });
+        }
+      }
+    }
+    // El aro de fuera: una raya redonda que se ve en casi toda la vuelta.
+    const inkAt = (x, y) => {
+      let most = 0;
+      for (const [a, b] of [[0, 0], [1, 0], [0, 1], [1, 1]]) most = Math.max(most, cells[(Math.floor(y) + a + 1) * wide + Math.floor(x) + b + 1] || 0);
+      return most;
+    };
+    const rimOf = (x, y, r) => {
+      let seen = 0;
+      for (let i = 0; i < 48; i += 1) if (inkAt(x + Math.cos(i * Math.PI / 24) * r - 0.5, y + Math.sin(i * Math.PI / 24) * r - 0.5) > 0.3) seen += 1;
+      return seen;
+    };
+    const withRim = (disc) => {
+      let best = null;
+      for (let r = disc.r; r <= disc.r * 1.75; r += 0.5) {
+        for (let y = disc.y - disc.r * 0.6; y <= disc.y + disc.r * 0.6; y += 1) {
+          for (let x = disc.x - disc.r * 0.6; x <= disc.x + disc.r * 0.6; x += 1) {
+            const seen = rimOf(x, y, r);
+            if (seen < 32) continue;
+            // Por fuera del aro ya casi no hay tinta; por dentro están las letras.
+            const edge = seen - (rimOf(x, y, r + 2.5) + rimOf(x, y, r + 4)) / 2;
+            if (!best || edge > best.edge) best = { x, y, r, edge };
+          }
+        }
+      }
+      return best?.edge > 14 ? { ...disc, x: best.x, y: best.y, r: best.r, hasRim: true, inner: disc } : disc;
+    };
+    const discs = [];
+    for (const disc of found.sort((a, b) => b.score - a.score)) {
+      if (discs.length >= 8) break;
+      if (!discs.some((other) => Math.hypot(other.x - disc.x, other.y - disc.y) < (other.r + disc.r) * 0.8)) discs.push(disc.score < SEAL ? disc : withRim(disc));
+    }
+    const toPixels = (disc) => ({ ...disc, x: disc.x * cell, y: disc.y * cell, r: disc.r * cell });
+    return discs.map((disc) => ({ ...toPixels(disc), inner: toPixels(disc.inner || disc) }));
+  }
+
+  /** Los lados de la columna, por los renglones largos; null si no hay bastantes. */
+  function findSides(lines) {
+    const long = lines.filter(({ words }) => words.length >= 4 && lettersIn(words) >= 25);
+    if (long.length < 5) return null;
+    return { x0: medianOf(long.map(({ words }) => Math.min(...words.map(({ bbox }) => bbox.x0)))), x1: medianOf(long.map(({ words }) => Math.max(...words.map(({ bbox }) => bbox.x1)))) };
+  }
+
+  /**
+   * Los sellos de una escritura gastada, enteros: con su aro y el rótulo de debajo.
+   * Devuelve { seals, lines, under }: a `lines` le falta lo que se leyó dentro de un sello. Cada sello
+   * lleva `lift`, lo que hay que subirlo para que no tape el primer renglón. En `under` van los
+   * que se estamparon encima de los renglones, { x, y, r, bottom }: esos irán detrás del texto.
+   */
+  function findSeals(page, lines, { x0, x1 }) {
+    // Un renglón de la escritura va lleno de lado a lado y se entiende; los del membrete llevan huecos.
+    const ownOf = ({ words }) => words.filter(({ text, bbox }) => /[\p{L}\p{N}]/u.test(text) && bbox.x1 > x0 && bbox.x0 < x1);
+    const filled = (line) => ownOf(line).reduce((sum, { bbox }) => sum + bbox.x1 - bbox.x0, 0) / (x1 - x0);
+    const isBody = (line) => {
+      const own = ownOf(line);
+      const known = own.filter(({ text, confidence }) => confidence >= 50 && (Caja.isWord(text.replace(/[^\p{L}]/gu, '')) || /^[(]?\d+[)]/.test(text)));
+      return own.length > 3 && lettersIn(known) >= lettersIn(own) * 0.4 && filled(line) > 0.66;
+    };
+    const topOf = ({ words }) => medianOf(words.map(({ bbox }) => bbox.y0));
+    const bodies = lines.filter(isBody).sort((a, b) => topOf(a) - topOf(b));
+    if (bodies.length < 3) return { seals: [], lines, under: [] };
+    // Los primeros renglones, tapados por los sellos, se leen mal: se reconocen por ir a la misma distancia.
+    const step = medianOf(bodies.slice(1).map((line, i) => topOf(line) - topOf(bodies[i])));
+    const sure = bodies.map(topOf);
+    for (let before = true; before;) {
+      const top = topOf(bodies[0]);
+      before = lines.find((line) => Math.abs(top - topOf(line) - step) < step * 0.16 && filled(line) > 0.42);
+      if (before) bodies.unshift(before);
+    }
+    const tops = bodies.map(topOf);
+    const discs = findDiscs(page).filter(({ x, score }) => score >= SEAL * 0.8 && x > x0 - (x1 - x0) * 0.03 && x < x1 + (x1 - x0) * 0.05);
+    const seals = [];
+    const under = [];
+    for (const disc of discs.sort((a, b) => a.y - b.y)) {
+      // Debajo del escudo va el nombre de la notaría, en letra muy pequeña.
+      const owner = seals.find(({ x, y, r }) => Math.abs(x - disc.x) < r && disc.y - y < r * 2.4);
+      if (owner) { owner.label = disc.y + disc.r; continue; }
+      const over = under.find(({ x, y, r }) => Math.abs(x - disc.inner.x) < r && disc.inner.y - y < r * 2.4);
+      if (over) { over.bottom = disc.inner.y + disc.inner.r * 1.2; continue; }
+      // Unos renglones apretados también oscurecen la hoja; por el centro de un sello no pasa ninguno.
+      const isCrossing = (top) => top > disc.y - disc.r * 0.6 && top < disc.y + disc.r * 0.15;
+      if (sure.some(isCrossing) || (disc.y > tops[0] && lines.some((line) => filled(line) > 0.5 && isCrossing(topOf(line))))) {
+        // Salvo que se estampara encima: suele ser en la orilla, y ahí basta con que se note menos.
+        const { x, y, r, score } = disc.inner;
+        if ((page.isWorn || page.pitch > 0) && x > x0 + r && (score >= SEAL * 0.94 || Math.abs(x - x1) < r * 1.3)) under.push({ x, y, r: r * 1.3, bottom: 0 });
+        continue;
+      }
+      if (disc.score < SEAL) continue;
+      if (!page.isWorn && !(disc.hasRim && disc.score > SEAL * 1.2)) continue;
+      seals.push({ ...disc, next: Math.min(page.height, ...tops.filter((top) => top > disc.y + disc.r * 0.4)) });
+    }
+    for (const seal of seals) {
+      const { x, y, r, next } = seal;
+      const size = r * 1.04;
+      // El rótulo que baja hasta los renglones va aparte, detrás de ellos.
+      const isOver = seal.label > next - 6;
+      if (isOver) under.push({ x, y, r: size, from: y + size * 0.96, bottom: seal.label, seal });
+      const label = isOver ? 0 : seal.label || 0;
+      const half = label > y + size ? size * 1.15 : size;
+      Object.assign(seal, {
+        size, label: label > y + size ? label : 0, labelEnd: seal.label || 0,
+        x0: Math.max(0, x - half), y0: Math.max(0, y - size), x1: Math.min(page.width, x + half), y1: Math.min(page.height, Math.max(y + size, label)), erase: [],
+      });
+      seal.lift = Math.max(0, Math.min(seal.y0, seal.y1 - next + 6));
+    }
+    if (!seals.length) return { seals, lines, under };
+    /** De una palabra que entra en un sello se queda lo que asoma: «Calle2Sur» pasa a «Calle2». */
+    const outside = (word) => {
+      const { x0: left, x1: right, y0, y1 } = word.bbox;
+      const y = (y0 + y1) / 2;
+      for (const seal of seals) {
+        if (y > seal.y && y < seal.labelEnd && right > seal.x - seal.size * 1.15 && left < seal.x + seal.size * 1.15) return null;
+        const reach = Math.sqrt(Math.max(0, seal.size ** 2 - (y - seal.y) ** 2));
+        const [from, to] = [seal.x - reach, seal.x + reach];
+        if (!reach || right <= from || left >= to) continue;
+        const isLeft = from - left > right - to;
+        const part = Math.max(from - left, right - to) / (right - left);
+        const count = Math.floor(word.text.length * part);
+        if (count < 3) return null;
+        return { ...word, symbols: [], text: isLeft ? word.text.slice(0, count) : word.text.slice(-count), bbox: isLeft ? { ...word.bbox, x1: Math.floor(from) - 2 } : { ...word.bbox, x0: Math.ceil(to) + 2 } };
+      }
+      return word;
+    };
+    const kept = lines.map((line) => {
+      if (bodies.includes(line)) return line;
+      const isHead = topOf(line) < tops[0];
+      // En el membrete, las letras sueltas y dudosas son restos del sello.
+      const words = line.words.map(outside).filter((word) => word && (!isHead || word.confidence >= 70 || lettersIn([word]) > 3));
+      return { ...line, words };
+    }).filter(({ words }) => words.some(({ text }) => /[\p{L}\p{N}]/u.test(text)));
+    return { seals, lines: kept, under };
+  }
+
+  /**
+   * Sellos, firmas y rúbricas puestos encima del texto: cada uno en su propia imagen, sin las letras
+   * de los renglones y más clara, para que vaya detrás sin estorbar. Devuelve { layers, lines };
+   * cada capa lleva `layer`, su dibujo. A `lines` le falta lo que se creyó leer en letra a mano.
+   */
+  function findUnder(page, lines, { x0, x1 }, seals, under) {
+    const { canvas, width, height } = page;
+    const { blobs, labels, columns } = findBlobs(page);
+    const words = lines.flatMap((line) => line.words);
+    const read = words.filter(({ text, confidence }) => confidence >= 40 && /[\p{L}\p{N}]/u.test(text));
+    const letter = medianOf(read.filter(({ text }) => text.length > 1).map(({ bbox }) => bbox.y1 - bbox.y0)) || 36;
+    const sizeOf = (blob) => [blob.x1 - blob.x0, blob.y1 - blob.y0];
+    const isRule = (blob) => { const [wide, high] = sizeOf(blob); return high > letter * 2.5 && wide < high * 0.15; };
+    const isBar = (blob) => { const [wide, high] = sizeOf(blob); return high > letter * 1.1 && wide < high * 0.2; };
+    // Una letra suelta a la altura de un renglón es de la escritura, aunque no se haya leído.
+    const bases = lines.filter((line) => line.words.length > 3).map((line) => medianOf(line.words.map(({ bbox }) => bbox.y1)));
+    const isLetter = (blob) => {
+      const [wide, high] = sizeOf(blob);
+      return high > letter * 0.55 && high < letter * 1.4 && wide > letter * 0.25 && wide < letter * 3 && bases.some((base) => Math.abs(blob.y1 - base) < letter * 0.25);
+    };
+    const isPrinted = (blob) => blob.y1 - blob.y0 > letter * 0.4 && read.some(({ bbox }) => contains(bbox, blob, letter * 0.2));
+    const clip = ({ x0: left, y0, x1: right, y1 }) => ({ x0: Math.max(0, Math.floor(left)), y0: Math.max(0, Math.floor(y0)), x1: Math.min(width, Math.ceil(right)), y1: Math.min(height, Math.ceil(y1)) });
+    /** Recorta `box` dejando solo los puntos que `keeps` diga; `part` es cuánta tinta conserva. */
+    const draw = (box, keeps, part) => {
+      const layer = document.createElement('canvas');
+      layer.width = box.x1 - box.x0;
+      layer.height = box.y1 - box.y0;
+      const context = layer.getContext('2d');
+      const image = canvas.getContext('2d').getImageData(box.x0, box.y0, layer.width, layer.height);
+      for (let y = 0; y < layer.height; y += 1) {
+        for (let x = 0; x < layer.width; x += 1) {
+          const i = (y * layer.width + x) * 4;
+          const isKept = keeps(x + box.x0, y + box.y0);
+          for (let c = i; c < i + 3; c += 1) image.data[c] = isKept ? 255 - (255 - image.data[c]) * part : 255;
+        }
+      }
+      context.putImageData(image, 0, 0);
+      return { ...box, layer, erase: [] };
+    };
+    const idAt = (x, y) => labels[Math.min((height >> 1) - 1, y >> 1) * columns + Math.min(columns - 1, x >> 1)];
+    /** La mancha de ese punto, o la de al lado: el borde de un trazo es más claro que la tinta. */
+    const nearId = (x, y) => idAt(x, y) || idAt(Math.max(0, x - 2), y) || idAt(x + 2, y) || idAt(x, Math.max(0, y - 2)) || idAt(x, y + 2);
+
+    /** Sin las letras, el sello se ve mejor: se centra donde hay más tinta dentro que alrededor. */
+    const limit = x1 + letter * 0.4; // Más allá empieza la hoja de al lado
+    const center = ({ x, y, r }) => {
+      const box = { x0: x - r * 2, y0: y - r * 2, x1: Math.min(limit, x + r * 2), y1: y + r * 2 };
+      const dropped = new Set(blobs.slice(1).filter((blob) => areNear(blob, box, 0) && (isBar(blob) || isPrinted(blob) || isLetter(blob))).map(({ id }) => id));
+      const step = Math.max(2, Math.round(r / 24));
+      const dots = [];
+      for (let py = Math.max(0, Math.round(box.y0)); py < Math.min(height, box.y1); py += step) for (let px = Math.max(0, Math.round(box.x0)); px < Math.min(width, box.x1); px += step) { const id = idAt(px, py); if (id && !dropped.has(id)) dots.push([px, py]); }
+      let best = { x, y, r, score: 0 };
+      for (let dy = -0.3; dy <= 0.3; dy += 0.1) {
+        for (let dx = -0.4; dx <= 0.4; dx += 0.1) {
+          const [cx, cy] = [x + dx * r, y + dy * r];
+          let [inside, outside] = [0, 0];
+          for (const [px, py] of dots) { const far = Math.hypot(px - cx, py - cy) / r; if (far < 1) inside += 1; else if (far < 1.3) outside += 1; }
+          const score = inside - outside / 0.69; // El anillo mide 0.69 veces lo que el disco
+          if (score > best.score) best = { x: cx, y: cy, r, score };
+        }
+      }
+      return best;
+    };
+
+    const layers = under.map((stamp) => {
+      const { from, bottom, seal } = stamp;
+      const { x, y, r } = from === undefined ? center(stamp) : stamp;
+      const half = bottom ? r * 1.2 : r;
+      const box = clip({ x0: x - half, y0: from ?? y - r, x1: from === undefined ? Math.min(limit, x + half) : x + half, y1: Math.max(from ?? y + r, bottom) });
+      const dropped = new Set(blobs.slice(1).filter((blob) => areNear(blob, box, 0) && (isBar(blob) || isPrinted(blob) || isLetter(blob))).map(({ id }) => id));
+      const isPart = (px, py) => (from === undefined && Math.hypot(px - x, py - y) < r) || (bottom > 0 && py > (from ?? y + r * 0.8));
+      return { ...draw(box, (px, py) => isPart(px, py) && !dropped.has(nearId(px, py)), 0.65), lift: seal?.lift || 0 };
+    });
+
+    // Firmas y rúbricas: trazos mucho más altos que una letra, finos y sueltos.
+    const taken = [...seals, ...layers];
+    const strokes = blobs.slice(1).filter((blob) => {
+      const [wide, high] = sizeOf(blob);
+      return high > letter * 1.6 && wide > letter && blob.density < 0.3 && blob.area > 80 && !isRule(blob) && blob.x0 > x0 - letter && blob.x0 + blob.x1 < (x1 - letter) * 2
+        && !isPrinted(blob) && !taken.some((box) => areNear(box, blob, letter * 0.3));
+    });
+    let groups = strokes.map((blob) => ({ ...joinBoxes(blob, blob), blobs: [blob] }));
+    for (let changed = true; changed;) {
+      changed = false;
+      const merged = [];
+      for (const group of groups) {
+        const other = merged.find((box) => areNear(box, group, letter));
+        if (other) { Object.assign(other, joinBoxes(other, group)); other.blobs.push(...group.blobs); changed = true; } else merged.push(group);
+      }
+      groups = merged;
+    }
+    // Unas letras dudosas y enormes, casi solas en su renglón, son letra a mano mal leída.
+    const filledBy = (line) => Math.max(...line.words.map(({ bbox }) => bbox.x1)) - Math.min(...line.words.map(({ bbox }) => bbox.x0));
+    const isByHand = new Set(lines.filter((line) => line.words.length < 4).flatMap((line) => line.words).filter(({ bbox, text, confidence }) => confidence < 75 && text.length < 5 && bbox.y1 - bbox.y0 > letter * 1.6 && !layers.some((box) => areNear(box, bbox, 0))));
+    const inkOn = ({ bbox }, ids) => {
+      let [own, all] = [0, 0];
+      for (let y = bbox.y0; y < bbox.y1; y += 2) for (let x = bbox.x0; x < bbox.x1; x += 2) { const id = idAt(x, y); if (id) { all += 1; if (ids.has(id)) own += 1; } }
+      return { own, part: own / Math.max(1, all) };
+    };
+    for (const group of groups.filter((box) => box.y1 - box.y0 > letter * 2.4 && box.x1 - box.x0 > letter * 2)) {
+      const ids = new Set(group.blobs.map(({ id }) => id));
+      // Lo que se creyó leer en la propia letra a mano sobra: se queda el dibujo.
+      for (const word of words) {
+        if (word.confidence >= 75 || !areNear(word.bbox, group, 0)) continue;
+        if (inkOn(word, ids).part > (word.text.length < 3 ? 0.15 : 0.6)) isByHand.add(word);
+      }
+      const isLong = (line) => filledBy(line) > (x1 - x0) * 0.6 && medianOf(line.words.map(({ bbox }) => bbox.y1)) > group.y0 + letter * 0.5 && medianOf(line.words.map(({ bbox }) => bbox.y0)) < group.y1 - letter * 0.5;
+      const isOver = lines.some(isLong) || words.some((word) => !isByHand.has(word) && word.confidence >= 40 && areNear(word.bbox, group, 0) && inkOn(word, ids).own > 12);
+      // En un sitio libre, los trazos pequeños de alrededor también son de la firma.
+      if (!isOver) for (const blob of blobs.slice(1)) if (Math.max(...sizeOf(blob)) > letter * 0.3 && contains(group, blob, letter)) { ids.add(blob.id); Object.assign(group, joinBoxes(group, blob)); }
+      layers.push(draw(clip({ x0: group.x0 - 4, y0: group.y0 - 4, x1: group.x1 + 4, y1: group.y1 + 4 }), (x, y) => ids.has(nearId(x, y)), isOver ? 0.5 : 1));
+    }
+    // Una o dos letras dudosas solas en un renglón son restos de un trazo.
+    const isScrap = ({ words: own }) => own.every(({ text, confidence }) => confidence < 75 && !/\p{N}/u.test(text)) && lettersIn(own) < 3;
+    return { layers, lines: lines.map((line) => ({ ...line, words: line.words.filter((word) => !isByHand.has(word)) })).filter((line) => line.words.length && !isScrap(line)) };
+  }
+
   /**
    * Hoja de texto corrido, como una escritura: renglones largos y del mismo ancho.
    * Devuelve los lados de la columna { x0, x1 }, o null si es otra cosa.
@@ -999,7 +1339,7 @@
   const digitsOf = (some) => some.map(({ text }) => text.replace(/\D/g, '')).join('');
 
   /** Lee un trozo de renglón, ampliado. Devuelve sus palabras con las medidas de la hoja. */
-  async function readPiece(worker, clean, { x0, y0, x1, y1 }, height, onProgress, scale = Math.max(1, Math.min(2.5, 48 / height))) {
+  async function readPiece(worker, clean, { x0, y0, x1, y1 }, height, onProgress, scale = Math.max(1, Math.min(2.5, 48 / height)), isWorn = false) {
     const border = 24;
     const crop = document.createElement('canvas');
     crop.width = Math.round((x1 - x0) * scale) + border * 2;
@@ -1009,7 +1349,7 @@
     context.fillRect(0, 0, crop.width, crop.height);
     context.imageSmoothingQuality = 'high';
     context.drawImage(clean, x0, y0, x1 - x0, y1 - y0, border, border, (x1 - x0) * scale, (y1 - y0) * scale);
-    const result = await ask(worker, { image: await toPng(crop), mode: '7' }, onProgress);
+    const result = await ask(worker, { image: await toPng(crop), mode: '7', isWorn }, onProgress);
     crop.width = 0;
     const back = (item) => ({
       ...item,
@@ -1060,9 +1400,11 @@
 
   // Otras formas de mirar una copia gastada: con la letra cursiva puesta derecha y con las motas más borrosas.
   const LOOKS = [{ slant: 0.2, blur: 0 }, { slant: 0, blur: 2.5 }];
+  // Con el lector entrenado para copias gastadas basta con él: derecha y borrosa.
+  const WORN_LOOKS = [{ slant: 0, blur: 2.5, isWorn: true }];
 
   /** Lee la hoja entera con otro aspecto. Las medidas que devuelve son las de la hoja. */
-  async function readLook(worker, clean, { slant, blur }, onProgress) {
+  async function readLook(worker, clean, { slant, blur, isWorn }, onProgress) {
     const canvas = document.createElement('canvas');
     canvas.width = clean.width;
     canvas.height = clean.height;
@@ -1073,7 +1415,7 @@
     const middle = clean.height / 2;
     context.setTransform(1, 0, slant, 1, -slant * middle, 0);
     context.drawImage(clean, 0, 0);
-    const result = await ask(worker, { image: await toPng(canvas), mode: '6' }, onProgress);
+    const result = await ask(worker, { image: await toPng(canvas), mode: '6', isWorn }, onProgress);
     canvas.width = 0;
     return linesOf(result).flatMap(({ words }) => words).filter(({ text }) => /[\p{L}\p{N}]/u.test(text)).map((word) => {
       const shift = Math.round(slant * (middle - (word.bbox.y0 + word.bbox.y1) / 2));
@@ -1086,7 +1428,7 @@
    * Copia con motas: se lee varias veces y, palabra por palabra, gana la que más se repite,
    * la más segura y la que existe en el vocabulario. No añade palabras que la primera no vio.
    */
-  async function voteReadings(worker, clean, lines, onProgress) {
+  async function voteReadings(worker, clean, lines, first, looks, onProgress) {
     const known = (text) => {
       const core = text.replace(/[^\p{L}]/gu, '');
       if (/\d/.test(text)) return core ? 0 : 25;
@@ -1095,8 +1437,8 @@
     };
     const plain = (some) => some.map(({ text }) => text).join('').replace(/[^\p{L}\p{N}]/gu, '').toLowerCase();
     const spanOf = (some) => Math.max(...some.map(({ bbox }) => bbox.x1)) - Math.min(...some.map(({ bbox }) => bbox.x0));
-    const others = [];
-    for (const look of LOOKS) others.push(await readLook(worker, clean, look, onProgress));
+    const others = first.length ? [first.flatMap(({ words }) => words).filter(({ text }) => /[\p{L}\p{N}]/u.test(text))] : [];
+    for (const look of looks) others.push(await readLook(worker, clean, look, onProgress));
     const isSame = (a, b) => {
       const middle = (b.y0 + b.y1) / 2;
       return middle > a.y0 && middle < a.y1 && Math.min(a.x1, b.x1) - Math.max(a.x0, b.x0) > Math.min(a.x1 - a.x0, b.x1 - b.x0) * 0.3;
@@ -1126,11 +1468,16 @@
         const points = (some) => sureness(some) * 0.6 + agree(some) * 12 - (spanOf(some) < widest * 0.85 ? 25 : 0) + (some === readings[0] ? 3 : 0)
           + (isEnd ? 0 : 1) * some.reduce((sum, { text }) => sum + text.length * known(text), 0) / some.reduce((sum, { text }) => sum + text.length, 0);
         const isEnd = readings[0].some((word) => ends.includes(word)) && plain(readings[0]).length < 5;
+        // Una cifra solo se da por segura si coinciden los dos lectores; si no, se marca para revisarla.
+        const digits = (some) => some.map(({ text }) => text).join('').replace(/\D/g, '');
         const best = options.reduce((a, b) => (points(b) > points(a) ? b : a)).sort((a, b) => a.bbox.x0 - b.bbox.x0);
+        const isSure = agree(best) > 0 && (!first.length || !digits(best) || digits(readings[0]) === digits(readings[1]));
         for (const word of best) {
-          if (agree(best)) word.isAgreed = true;
+          if (isSure) word.isAgreed = true;
           else if (/\d/.test(word.text)) word.confidence = Math.min(word.confidence, UNSURE);
         }
+        // Lo que vio cada lectura ayuda después a encontrar la palabra en el vocabulario.
+        if (best.length === 1 && !agree(best) && options.every((some) => some.length === 1)) best[0].votes = { text: best[0].text, all: options.map(([{ text }]) => text) };
         return best;
       });
       return { ...line, words };
@@ -1260,7 +1607,7 @@
   }
 
   /** Vuelve a leer, solas y más grandes, las palabras dudosas. Se queda con lo que se lea más claro. */
-  async function reread(worker, clean, lines, onProgress) {
+  async function reread(worker, clean, lines, onProgress, isWorn = false) {
     const isDoubtful = ({ text, confidence, isAgreed }) => !isAgreed && /[\p{L}\p{N}]/u.test(text) && (confidence < DOUBTFUL || (/\p{N}{3}/u.test(text) && confidence < 95) || (/\p{N}/u.test(text) && confidence < 88));
     const count = lines.reduce((sum, { words }) => sum + words.length, 0);
     const groups = lines.flatMap((line) => {
@@ -1285,7 +1632,7 @@
       const [y0, y1] = [Math.max(0, box.y0 - 4), Math.min(clean.height, box.y1 + 4)];
       if (height < 10 || height > 150 || x1 - x0 < 8) continue;
       const sure = sureness(words);
-      const again = await readPiece(worker, clean, { x0, y0, x1, y1 }, height, onProgress);
+      const again = await readPiece(worker, clean, { x0, y0, x1, y1 }, height, onProgress, undefined, isWorn && !digitsOf(words));
       const [digits, otherDigits] = [words, again].map(digitsOf);
       if (!again.length || (!digits && lettersIn(again) < lettersIn(words) * 0.6)) continue;
       const isOther = digits && digits !== otherDigits;
@@ -1327,17 +1674,25 @@
       const others = cutLeaders(linesOf(again), leaders);
       if (lettersOf(others) > lettersOf(lines)) { result = again; lines = others; }
     }
-    if (isBlock && findProse(lines)) lines = await voteReadings(worker, clean, lines, onProgress);
+    let hasWorn = false;
+    if (isBlock && findProse(lines)) {
+      // Sin conexión puede faltar el lector de copias gastadas: entonces lee el normal, como siempre.
+      hasWorn = await prepareWorn(worker).then(() => true, () => false);
+      // Los renglones los pone el lector normal; el entrenado vota dos veces.
+      const worn = hasWorn ? cutLeaders(linesOf(await ask(worker, { image, mode: '6', isWorn: true }, onProgress)), leaders) : [];
+      const isUseful = Boolean(findProse(worn));
+      lines = await voteReadings(worker, clean, lines, isUseful ? worn : [], isUseful ? WORN_LOOKS : LOOKS, onProgress);
+    }
     const upright = lines.filter(isUpright);
     if (lettersOf(upright) > lettersOf(lines) * 0.5) {
       if (column) await compareReadings(worker, clean, upright, onProgress);
       if (column) await rereadHeadings(worker, clean, found, upright, { column, leaders }, onProgress);
-      await reread(worker, clean, upright, onProgress);
+      await reread(worker, clean, upright, onProgress, hasWorn);
       if (!isBlock && findProse(upright)) upright.push(...await readMissed(worker, clean, found, upright, onProgress));
     }
     clean.width = 0;
     return {
-      ...found, leaders, canvas: page, confidence: result.confidence, lines: upright,
+      ...found, leaders, isWorn: isBlock, canvas: page, confidence: result.confidence, lines: upright,
       letters: lettersOf(upright), sideways: lettersOf(lines) - lettersOf(upright),
     };
   }
@@ -1377,9 +1732,26 @@
     const column = findProse(best.lines);
     best.isProse = Boolean(column);
     if (column) best.lines = trimMargins(best.lines, column);
-    best.lines = Caja.fixReading(best.lines, best.isProse);
+    // Una hoja gastada con firmas y huecos no llega a texto corrido, pero sus renglones también marcan la columna.
+    const sides = column || (best.isWorn && findSides(best.lines));
+    const { seals, lines: unsealed, under } = sides ? findSeals(best, best.lines, sides) : { seals: [], lines: best.lines, under: [] };
+    best.lines = unsealed;
+    const isSealed = Boolean(sides) && (best.isWorn || pitch > 0 || seals.length > 0);
+    best.lines = Caja.fixReading(best.lines, best.isProse, best.isWorn);
     Object.assign(best, findDrawings(best, best.lines, column));
+    best.isCopy = isSealed;
+    if (isSealed) {
+      // Lo que se sale de la columna es de la hoja de al lado: bordes, sombras y medios sellos.
+      const isOwn = (box) => box.x0 > sides.x0 - 20 && box.x1 < sides.x1 + 20 && !seals.some((seal) => areNear(seal, box, 0));
+      best.drawings = [...seals, ...best.drawings.filter(isOwn)];
+      best.pictures = best.pictures.filter(isOwn);
+    }
     if (column) best.lines = dropEchoes(dropStains(best.lines, best.drawings));
+    if (isSealed && (best.isWorn || seals.length || under.length)) {
+      const { layers, lines } = findUnder(best, best.lines, sides, seals, under);
+      best.lines = lines;
+      best.drawings = [...best.drawings.filter((box) => box.size || !layers.some((layer) => areNear(box, layer, 0))), ...layers];
+    }
     markUnderlines(best, best.lines);
     if (!column || !pitch) markBold(best, best.lines, Boolean(column)); // En la máquina de escribir, el grosor es la fuerza del golpe
     best.lines = addLeaders(best.lines, best.leaders);

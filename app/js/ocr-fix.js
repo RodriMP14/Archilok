@@ -332,6 +332,23 @@
     });
   }
 
+  /**
+   * Varias lecturas distintas de la misma palabra: «soptlembro», «septtembra» y «soptlombre» solo
+   * pueden ser «septiembre». Devuelve lo mismo que guessWord.
+   */
+  function guessFromVotes(core, all, extra) {
+    const reads = [...new Set(all.map(lettersOf))].filter((text) => text.length > 2);
+    if (reads.length < 2) return null;
+    const texts = new Set(reads.flatMap((read) => Caja.similarWords(read, Math.min(2, read.length * 0.2 + 0.1), extra).slice(0, 8).map(({ text }) => text)));
+    const names = new Set(extra.map(([word]) => word));
+    const isName = /^\p{Lu}/u.test(core);
+    const [best, second] = [...texts].filter((text) => (text.length > 4 || Caja.isCommon(text)) && (!isName || names.has(text) || Caja.isCommon(text) || Caja.isGivenName(text)))
+      .map((text) => ({ text, cost: reads.reduce((sum, read) => sum + Math.min(2.5, Caja.wordCost(read, text)), 0) / reads.length - (Caja.isCommon(text) || names.has(text) ? 0.2 : 0) }))
+      .sort((a, b) => a.cost - b.cost);
+    if (!best || best.cost > best.text.length * 0.16 || (second && second.cost - best.cost < 0.15)) return null;
+    return { text: dress(best.text, core), isSure: best.text.length > 5 && best.cost < best.text.length * 0.08 && (!second || second.cost - best.cost > 0.4), hasComma: false };
+  }
+
   /** «veintt» al final de un renglón y «cinco» al empezar el siguiente: una sola palabra partida. */
   function joinBroken(lines, extra) {
     const split = (text) => text.match(/^([^\p{L}]*)(\p{L}+)([^\p{L}]*)$/u) || [];
@@ -370,7 +387,7 @@
   }
 
   /** Corrige con el vocabulario las palabras que no existen; las que no se aclaran quedan marcadas. */
-  function fixWords(lines) {
+  function fixWords(lines, isCopy) {
     const allWords = () => lines.flatMap((line) => line.words).filter(({ leader }) => !leader);
     let words = allWords();
     const cores = words.map(({ text }) => lettersOf(text)).filter((text) => text.length > 3);
@@ -379,7 +396,7 @@
     if (linking < words.length * 0.06) return;
     const strange = cores.filter((core) => !Caja.isWord(core) && !Caja.isGivenName(core)).length / cores.length;
     if (cores.length < 8 || strange > 0.65) return;
-    const isWorn = strange > 0.16;
+    const isWorn = strange > (isCopy ? 0.1 : 0.16);
     // Los nombres propios no están en el vocabulario, pero se repiten en la hoja.
     const counts = new Map();
     for (const { text, confidence } of words) {
@@ -434,7 +451,9 @@
         const letters = lettersOf(core).length;
         if (!letters || /[()\/$%@-]/.test(core) || letters < core.length * 0.6 || /^[IVXLCM]+$/.test(core) || (letters < core.length && letters < 3)) return part;
         if (core.length < 2) return part;
-        const guess = guessWord(core.replace('¢', 'c'), word.confidence, extra, isWorn);
+        const isKnown = core.length > 4 || /^\p{Lu}/u.test(core) ? Caja.isWord(core) || Caja.isGivenName(core) : Caja.isCommon(core);
+        const voted = isWorn && !isKnown && parts.length === 1 && word.votes?.text === word.text && guessFromVotes(core, word.votes.all, extra);
+        const guess = voted || guessWord(core.replace('¢', 'c'), word.confidence, extra, isWorn);
         if (!guess) {
           if (isWorn && core.length > 3 && /^\p{Ll}/u.test(core) && word.confidence < 90 && !Caja.isWord(core)) isDoubtful = true;
           return part;
@@ -450,7 +469,7 @@
   }
 
   /** Repasa los renglones leídos de una hoja. `isProse`: es un texto corrido, como una escritura. */
-  function fixReading(lines, isProse) {
+  function fixReading(lines, isProse, isCopy = false) {
     const all = lines.flatMap(({ words }) => words);
     fixKeys(all);
     if (isProse) { fixCapitals(all); fixBroken(all); }
@@ -481,7 +500,7 @@
       });
       return { ...line, words };
     });
-    if (isProse) fixWords(fixed); // Un recibo o una tabla llevan claves y marcas que no son palabras
+    if (isProse) fixWords(fixed, isCopy); // Un recibo o una tabla llevan claves y marcas que no son palabras
     return fixed.filter(({ words }) => words.length);
   }
 

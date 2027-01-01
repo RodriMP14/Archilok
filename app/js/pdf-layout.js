@@ -439,7 +439,7 @@
     };
   }
 
-  function buildParagraphs(rows, bounds, isProse) {
+  function buildParagraphs(rows, bounds, isProse, isCopy) {
     const width = bounds.right - bounds.x;
     const paragraphs = [];
     let current = null;
@@ -480,7 +480,8 @@
       paragraph.firstIndent = lines[0].x - paragraph.indent;
       paragraph.align = alignment(lines, bounds, width);
       // La máquina de escribir da siempre el mismo ancho: cada renglón acaba donde acababa en el papel.
-      paragraph.keepsLines = isProse && rows.length > 10 && lines.every((line) => line.runs.every(({ font }) => /^Courier/.test(font.family)));
+      // En una copia sellada también, para que sellos y firmas sigan a la altura de su renglón.
+      paragraph.keepsLines = isProse && rows.length > 10 && (isCopy || lines.every((line) => line.runs.every(({ font }) => /^Courier/.test(font.family))));
       paragraph.runs = joinLines(lines, paragraph.keepsLines);
       paragraph.right = bounds.right;
       paragraph.isProse = isProse;
@@ -673,7 +674,7 @@
     return { tables, rest };
   }
 
-  function buildBlock(segments, rules, pageBounds, isScan, asSheet, isProse) {
+  function buildBlock(segments, rules, pageBounds, isScan, asSheet, isProse, isCopy) {
     const rows = toRows(segments);
     const bounds = segments.length > 1
       ? { x: Math.min(...segments.map((s) => s.x)), right: isScan ? commonRight(segments) : Math.max(...segments.map((s) => s.right)) }
@@ -693,7 +694,7 @@
       else {
         // Varias piezas en una línea que no forman columnas: se leen seguidas.
         const flat = group.map((row) => ({ ...row, cells: [mergeCells(row.cells, isProse)] }));
-        elements.push(...buildParagraphs(flat, bounds, isProse));
+        elements.push(...buildParagraphs(flat, bounds, isProse, isCopy));
       }
       index = end;
     }
@@ -721,10 +722,23 @@
     && segment.baseline > box.top && segment.baseline <= box.bottom + 2;
 
   function cropImage(canvas, box, scale = RENDER_SCALE) {
+    if (box.layer) return new Promise((resolve) => box.layer.toBlob(resolve, 'image/jpeg', 0.92)).finally(() => Caja.freeCanvases(box.layer));
     const crop = document.createElement('canvas');
     crop.width = Math.max(1, Math.round((box.right - box.x) * scale));
     crop.height = Math.max(1, Math.round((box.bottom - box.top) * scale));
-    crop.getContext('2d').drawImage(canvas, -Math.round(box.x * scale), -Math.round(box.top * scale));
+    const context = crop.getContext('2d');
+    if (box.seal) {
+      // Un sello va recortado en redondo, sin lo que tenía alrededor; su rótulo, en recto.
+      const { x, y, size, label } = box.seal;
+      const [left, top] = [x * scale - Math.round(box.x * scale), y * scale - Math.round(box.top * scale)];
+      context.fillStyle = '#fff';
+      context.fillRect(0, 0, crop.width, crop.height);
+      context.beginPath();
+      context.arc(left, top, size * scale, 0, Math.PI * 2);
+      if (label) context.rect(0, top + size * scale * 0.8, crop.width, crop.height);
+      context.clip();
+    }
+    context.drawImage(canvas, -Math.round(box.x * scale), -Math.round(box.top * scale));
     return new Promise((resolve) => crop.toBlob(resolve, 'image/jpeg', 0.92)).finally(() => Caja.freeCanvases(crop));
   }
 
@@ -1254,19 +1268,28 @@
     addBlanks(lines, [...found.faint.map(toPoints), ...horizontal].filter((line) => !used.has(line) && !isInTable(line)), found.isProse);
     const segments = lines.flatMap((pieces) => splitLine({ pieces })).sort((a, b) => a.baseline - b.baseline);
 
-    const toBox = ({ x0, y0, x1, y1 }) => ({ x: x0 / scale, top: y0 / scale, right: x1 / scale, bottom: y1 / scale });
+    const toBox = ({ x0, y0, x1, y1, ...rest }) => ({
+      x: x0 / scale, top: y0 / scale, right: x1 / scale, bottom: y1 / scale,
+      ...(rest.size && { seal: toPoints({ x: rest.x, y: rest.y, size: rest.size, label: rest.label, lift: rest.lift }) }),
+      ...(rest.layer && { layer: rest.layer, lift: (rest.lift || 0) / scale }),
+    });
     const frames = !onlyText && !found.isProse && isComplex(recognized.flatMap(({ words }) => words), found, tables, scale) && await framePage(canvas, withoutPictures(found.clear), scale);
     if (!frames && !onlyText) for (const box of found.drawings) eraseText(canvas, box.erase);
     const elements = await buildElements({
-      segments, tables, canvas, scale, width, isScan: true, isProse: found.isProse, asSheet,
+      segments, tables, canvas, scale, width, isScan: true, isProse: found.isProse, isCopy: found.isCopy, asSheet,
       rules: horizontal.map(({ position, from, to }) => ({ x: from, right: to, top: position, bottom: position })),
       pictures: onlyText ? [] : [...pictures, ...found.drawings].map(toBox),
     });
+    for (const element of elements) {
+      const lift = element.seal?.lift || element.lift || 0;
+      element.top -= lift;
+      element.bottom -= lift;
+    }
     floatPictures(elements);
     canvas.width = 0;
     // Para extraer solo el texto sirve todo lo leído, también lo dudoso.
     if (frames) return { width, height, scanned: false, recognized: true, confidence, isFramed: true, elements: frames, readable: elements };
-    return { width, height, scanned: false, recognized: true, confidence, elements };
+    return { width, height, scanned: false, recognized: true, confidence, isCopy: found.isCopy, elements };
   }
 
   /**
@@ -1395,7 +1418,7 @@
   }
 
   /** Párrafos, tablas e imágenes de una página, en orden de lectura. */
-  async function buildElements({ segments, tables = [], rules, pictures, canvas, scale, width, isScan = false, isProse = false, asSheet = false }) {
+  async function buildElements({ segments, tables = [], rules, pictures, canvas, scale, width, isScan = false, isProse = false, isCopy = false, asSheet = false }) {
     const pageBounds = segments.length
       ? { x: Math.min(...segments.map((s) => s.x)), right: Math.max(...segments.map((s) => s.right)) }
       : { x: 0, right: width };
@@ -1404,7 +1427,7 @@
     const parts = [...cuts, Infinity].map((end, i) => segments.filter(({ baseline }) => baseline < end && baseline >= (cuts[i - 1] ?? -Infinity)));
     const blocks = parts.flatMap((part) => (part.length ? readingBlocks(part) : []));
     const elements = blocks.flatMap((block) => {
-      const built = buildBlock(block, rules, pageBounds, isScan, asSheet, isProse && !asSheet);
+      const built = buildBlock(block, rules, pageBounds, isScan, asSheet, isProse && !asSheet, isCopy);
       const left = Math.min(...block.map((segment) => segment.x));
       const isSecondColumn = blocks.length > 1 && block.length > 1 && left > pageBounds.x + (pageBounds.right - pageBounds.x) * 0.3;
       // Las columnas se leen seguidas: la segunda empieza en el mismo margen que la primera.
