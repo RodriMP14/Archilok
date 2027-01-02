@@ -89,10 +89,11 @@
     const mono = fallback === 'monospace' || /courier|mono|consol/i.test(family);
     const isSans = KNOWN_SANS.test(family);
     const serif = !mono && !isSans && (fallback === 'serif' || KNOWN_SERIF.test(family));
-    if (!family || /^(g_|f\d|cidfont|type)/i.test(family)) family = mono ? 'Courier New' : serif ? 'Times New Roman' : 'Arial';
+    const isNameless = !family || /^(g_|f\d|cidfont|type)/i.test(family);
+    if (isNameless) family = mono ? 'Courier New' : serif ? 'Times New Roman' : 'Arial';
 
     return {
-      family,
+      family, isNameless,
       generic: mono ? 'mono' : serif ? 'serif' : 'sans',
       // Hay PDF que no dicen la letra y la marcan como serif sin serlo.
       isDoubtful: serif && !KNOWN_SERIF.test(raw),
@@ -132,7 +133,7 @@
     const fonts = new Map();
     const pieces = [];
 
-    for (const item of items) {
+    for (const [order, item] of items.entries()) {
       if (!item.str || !item.str.trim()) continue; // Los espacios se deducen de los huecos.
       const [a, b, c, d, x, y] = pdfjsLib.Util.transform(viewport.transform, item.transform);
       if (Math.abs(b) > Math.abs(a) * 0.1 || a < 0) continue; // Texto girado
@@ -141,7 +142,7 @@
       if (size < 1) continue;
       const font = fonts.get(item.fontName);
       font.glyphs = glyphWidths.get(item.fontName);
-      pieces.push({ text: item.str, x, right: x + item.width, baseline: y, size, font });
+      pieces.push({ text: item.str, x, right: x + item.width, baseline: y, size, font, order });
     }
     for (const font of fonts.values()) {
       if (font.isDoubtful && looksLikeArial(font.glyphs)) {
@@ -1199,8 +1200,23 @@
     return best.value < usual * (isForm ? 0.85 : 0.8) ? best.name : 'Arial';
   }
 
+  /** Una hoja entera como imagen de fondo. */
+  async function backgroundOf(canvas, scale, quality = 0.85, longest = BACKGROUND_SIDE) {
+    const box = { x: 0, top: 0, right: canvas.width / scale, bottom: canvas.height / scale };
+    const ratio = Math.min(1, longest / Math.max(canvas.width, canvas.height));
+    const small = document.createElement('canvas');
+    small.width = Math.round(canvas.width * ratio);
+    small.height = Math.round(canvas.height * ratio);
+    const context = small.getContext('2d');
+    context.imageSmoothingQuality = 'high';
+    context.drawImage(canvas, 0, 0, small.width, small.height);
+    const blob = await new Promise((resolve) => small.toBlob(resolve, 'image/jpeg', quality));
+    small.width = 0;
+    return { type: 'image', floating: true, ...box, blob };
+  }
+
   /** La página como imagen de fondo y, encima, cada texto impreso en su sitio. */
-  async function framePage(canvas, lines, scale) {
+  async function framePage(canvas, lines, scale, isOutlined = false) {
     const groups = printedGroups(lines, 4 * scale); // Más pequeño, suele ser de un sello
     const family = guessFormFamily(groups, true);
     const hasBold = groups.flat().some(({ heavy }) => heavy);
@@ -1236,23 +1252,196 @@
     const sizes = found.map(({ frame }) => frame.size).sort((a, b) => a - b);
     // Una palabra suelta y mucho mayor que el resto es otro logo.
     const kept = found.filter(({ isShort, frame }) => !isShort || frame.size <= sizes[sizes.length >> 1] * 1.4);
+    if (isOutlined) {
+      for (const { erase, frame } of kept) {
+        // Con aire alrededor: en un recuadro ceñido, una letra gruesa ocupa más que el papel.
+        const [x0, y0, x1, y1] = [erase[0].x0, Math.min(...erase.map((box) => box.y0)), erase.at(-1).x1, Math.max(...erase.map((box) => box.y1))];
+        const air = Math.round((y1 - y0) * 0.25);
+        const { ink } = Caja.sampleColors(canvas, x0 - air, y0 - air, x1 - x0 + air * 2, y1 - y0 + air * 2);
+        for (const run of frame.runs) run.color = ink;
+      }
+    }
     for (const box of kept.flatMap(({ erase }) => erase)) eraseInk(canvas, box);
     const frames = kept.map(({ frame }) => frame);
-    const box = { x: 0, top: 0, right: canvas.width / scale, bottom: canvas.height / scale };
-    const ratio = Math.min(1, BACKGROUND_SIDE / Math.max(canvas.width, canvas.height));
-    const small = document.createElement('canvas');
-    small.width = Math.round(canvas.width * ratio);
-    small.height = Math.round(canvas.height * ratio);
-    const context = small.getContext('2d');
-    context.imageSmoothingQuality = 'high';
-    context.drawImage(canvas, 0, 0, small.width, small.height);
-    const blob = await new Promise((resolve) => small.toBlob(resolve, 'image/jpeg', 0.85));
-    small.width = 0;
-    return [{ type: 'image', floating: true, ...box, blob }, ...frames];
+    return [await backgroundOf(canvas, scale), ...frames];
+  }
+
+  // --- PDF con diseño: formularios, horarios, calendarios -------------------------
+
+  const DESIGN_SCALE = 3;
+  // Casillas, viñetas y demás dibujitos: en otra letra saldrían distintos, así que se quedan en el fondo.
+  const SYMBOLS = /[^\p{L}\p{M}\p{N}\p{P}\p{Sc}\p{Zs}+<>=|~^`´¨°ºª®©™×÷±\t]+|[•◦▪●○■□]+/gu;
+
+  /** Parte los trozos de un renglón en texto y símbolos. */
+  function splitSymbols(segment) {
+    const symbols = [];
+    const pieces = segment.pieces.flatMap((piece) => {
+      // Si el PDF no dice lo que mide un símbolo, más o menos como una M.
+      const { glyphs } = piece.font;
+      const widthOf = (text) => textWidth(text.replace(SYMBOLS, (found) => [...found].map((char) => (glyphs?.has(char) ? char : 'M')).join('')), piece.font);
+      const scale = (piece.right - piece.x) / (widthOf(piece.text) || 1);
+      const xAt = (index) => piece.x + widthOf(piece.text.slice(0, index)) * scale;
+      const parts = [];
+      let from = 0;
+      const add = (start, end, list) => {
+        const text = piece.text.slice(start, end);
+        if (text.trim()) list.push({ ...piece, text: text.trim(), x: xAt(start + text.search(/\S/)), right: xAt(start + text.trimEnd().length) });
+      };
+      for (const match of piece.text.matchAll(SYMBOLS)) {
+        add(from, match.index, parts);
+        from = match.index + match[0].length;
+        add(match.index, from, symbols);
+      }
+      if (!from) return [piece];
+      add(from, piece.text.length, parts);
+      return parts;
+    });
+    // Lo que separa una casilla no se junta: «Titulado: ☐ Sí» son dos textos.
+    const groups = [];
+    for (const piece of pieces) {
+      const last = groups.at(-1);
+      if (last && !symbols.some(({ x }) => x > last.at(-1).x && x < piece.x)) last.push(piece);
+      else groups.push([piece]);
+    }
+    return { texts: groups.flatMap((group) => splitLine({ pieces: group })), symbols };
+  }
+
+  /** Cuánto cambia cada punto de un recuadro (en puntos de la hoja) al quitar las letras. */
+  function eachChange(shown, bare, { x, right, top, bottom }, visit) {
+    const clamp = (value, max) => Math.max(0, Math.min(max, Math.round(value * DESIGN_SCALE)));
+    const [x0, x1, y0, y1] = [clamp(x, shown.width), clamp(right, shown.width), clamp(top, shown.height), clamp(bottom, shown.height)];
+    const [one, other] = [shown.data, bare.data];
+    for (let row = y0; row < y1; row += 1) {
+      for (let i = (row * shown.width + x0) * 4, end = (row * shown.width + x1) * 4; i < end; i += 4) {
+        visit(Math.abs(one[i] - other[i]) + Math.abs(one[i + 1] - other[i + 1]) + Math.abs(one[i + 2] - other[i + 2]), i);
+      }
+    }
+  }
+
+  /** Puntos con letra en un recuadro y parte de él con fondo de color. */
+  function textInk(shown, bare, box) {
+    let [ink, tinted, total] = [0, 0, 0];
+    eachChange(shown, bare, box, (change, i) => {
+      total += 1;
+      if (change > 90) ink += 1;
+      if (Math.min(bare.data[i], bare.data[i + 1], bare.data[i + 2]) < 245) tinted += 1;
+    });
+    return { ink, tinted: tinted / (total || 1) };
+  }
+
+  /** Un texto con otro escrito después encima está tapado: es lo que hacen los editores de PDF al corregir. */
+  function isCovered({ x, right, baseline, size, pieces }, all) {
+    const order = Math.max(...pieces.map((piece) => piece.order));
+    const above = all.flatMap((segment) => segment.pieces).filter((piece) => piece.order > order && Math.abs(piece.baseline - baseline) < size * 0.4);
+    const covered = above.reduce((sum, piece) => sum + Math.max(0, Math.min(piece.right, right) - Math.max(piece.x, x)), 0);
+    return covered > (right - x) * 0.5;
+  }
+
+  /** Letras en dos columnas de texto, una junto a otra, que no van a la misma altura. */
+  function columnLetters(texts, content, vertical) {
+    const wide = texts.filter(({ x, right }) => right - x > content * 0.25);
+    // Con una raya en medio son las celdas de una tabla.
+    const isSplit = (one, other) => vertical.some(({ position, from, to }) => position > Math.min(one.right, other.right) - 2 && position < Math.max(one.x, other.x) + 2
+      && from < one.baseline && to > one.baseline - one.size);
+    return wide.filter((one) => wide.some((other) => (other.x > one.right || other.right < one.x)
+      && Math.abs(other.baseline - one.baseline) < one.size && !isSplit(one, other))).reduce((sum, segment) => sum + textOf(segment).length, 0);
+  }
+
+  /** Parte de la hoja pintada de algo, sin contar el texto ni las fotos. */
+  function paintedShare(bare, pictures) {
+    const STEP = 12;
+    const { data } = bare;
+    let count = 0;
+    let total = 0;
+    for (let y = STEP; y < bare.height; y += STEP) {
+      for (let x = STEP; x < bare.width; x += STEP) {
+        const i = (y * bare.width + x) * 4;
+        total += 1;
+        const isPainted = Math.min(data[i], data[i + 1], data[i + 2]) < 235;
+        if (isPainted && !pictures.some((box) => x / DESIGN_SCALE > box.x && x / DESIGN_SCALE < box.right && y / DESIGN_SCALE > box.top && y / DESIGN_SCALE < box.bottom)) count += 1;
+      }
+    }
+    return count / total;
+  }
+
+  /**
+   * Formularios, horarios, calendarios y hojas con recuadros de color: rehacerlos como texto
+   * corrido los desarma. Se conservan como se ven, con cada texto editable en su sitio.
+   * Devuelve null si la hoja es un documento normal, que se edita mejor con sus párrafos.
+   */
+  async function designPage(page, { rotation, segments }) {
+    const viewport = page.getViewport({ scale: 1, rotation });
+    const { images } = await readGraphics(page, viewport);
+    const strokes = await readStrokes(page, viewport);
+    const parts = segments.map((segment) => {
+      const { texts, symbols } = splitSymbols(segment);
+      const split = texts.map(splitBlanks);
+      return { texts: split.flatMap((item) => item.texts), blanks: split.flatMap((item) => item.blanks), symbols };
+    });
+    const texts = parts.flatMap((part) => part.texts);
+    const blanks = parts.flatMap((part) => part.blanks);
+    if (!texts.length) return null;
+
+    const lettersIn = (some) => some.reduce((sum, segment) => sum + textOf(segment).length, 0);
+    const all = lettersIn(texts);
+    const content = Math.max(...texts.map(({ right }) => right)) - Math.min(...texts.map(({ x }) => x));
+    const prose = lettersIn(texts.filter(({ x, right }) => right - x > content * 0.55)) / all;
+    const isForm = blanks.length > 4;
+    if (!isForm && prose >= 0.5 && columnLetters(texts, content, strokes.vertical) < all * 0.1) return null;
+
+    const scaled = page.getViewport({ scale: DESIGN_SCALE, rotation });
+    const shown = await Caja.renderPage(page, scaled);
+    const bare = await Caja.renderPage(page, scaled, { hideText: true });
+    try {
+      const [inked, blank] = [shown, bare].map((canvas) => canvas.getContext('2d').getImageData(0, 0, canvas.width, canvas.height));
+      const measured = texts.map((segment) => ({
+        segment, ...textInk(inked, blank, { x: segment.x, right: segment.right, top: segment.baseline - segment.size * 0.75, bottom: segment.baseline + segment.size * 0.05 }),
+      }));
+      // El texto invisible de un escaneo, o el que se dibujó como figura, no se puede separar del fondo.
+      const visible = measured.filter(({ ink, segment }) => ink > textOf(segment).replace(/\s/g, '').length * 2 && !isCovered(segment, texts));
+      if (lettersIn(visible.map(({ segment }) => segment)) < all * 0.6) return null;
+      const tinted = lettersIn(visible.filter((item) => item.tinted > 0.6).map(({ segment }) => segment)) / all;
+      const isDesigned = strokes.vertical.length > 3 || blanks.length > 2 || strokes.horizontal.length > 5 || tinted > 0.03
+        || paintedShare(blank, images) > 0.04;
+      if (!isDesigned) return null;
+
+      const context = bare.getContext('2d');
+      for (const { x, right, baseline, size } of parts.flatMap((part) => part.symbols)) {
+        const box = [x - 0.5, baseline - size * 1.05, right - x + 1, size * 1.35].map((value) => Math.round(value * DESIGN_SCALE));
+        context.drawImage(shown, ...box, ...box);
+      }
+      context.fillStyle = '#222';
+      for (const { x, right, baseline, size } of blanks) context.fillRect(x * DESIGN_SCALE, (baseline + size * 0.1) * DESIGN_SCALE, (right - x) * DESIGN_SCALE, Math.max(1, size * 0.055 * DESIGN_SCALE));
+      const frames = visible.map(({ segment }) => {
+        for (const run of segment.runs) {
+          const own = segment.pieces.filter(({ font, size }) => font === run.font && Math.abs(size - run.size) < 0.5);
+          const [from, to] = [Math.min(...own.map(({ x }) => x)), Math.max(...own.map(({ right }) => right))];
+          run.color = inkColor(inked, blank, { x: from, right: to, top: segment.baseline - segment.size * 0.75, bottom: segment.baseline + segment.size * 0.05 });
+        }
+        return { type: 'frame', x: segment.x, right: segment.right, baseline: segment.baseline, size: segment.size, runs: segment.runs };
+      });
+      return [await backgroundOf(bare, DESIGN_SCALE, 0.92, 2600), ...frames];
+    } finally {
+      Caja.freeCanvases(shown, bare);
+    }
+  }
+
+  /** Color de las letras: el más repetido entre los puntos donde más cambia la hoja al quitarlas. */
+  function inkColor(shown, bare, box) {
+    let most = 0;
+    eachChange(shown, bare, box, (change) => { if (change > most) most = change; });
+    const counts = new Map();
+    eachChange(shown, bare, box, (change, i) => {
+      if (change < most * 0.85) return;
+      const key = (shown.data[i] << 16) | (shown.data[i + 1] << 8) | shown.data[i + 2];
+      counts.set(key, (counts.get(key) || 0) + 1);
+    });
+    const [best] = [...counts].reduce((a, b) => (b[1] > a[1] ? b : a), [0, 0]);
+    return `#${best.toString(16).padStart(6, '0')}`;
   }
 
   /** Reconoce el texto de una página escaneada. Devuelve null si no encuentra. */
-  async function recognizePage(page, { onProgress, onlyText, asSheet }) {
+  async function recognizePage(page, { onProgress, onlyText, asSheet, isOutlined }) {
     const base = page.getViewport({ scale: 1 });
     const scale = Math.min(OCR_SCALE, OCR_MAX_SIDE / Math.max(base.width, base.height));
     const drawn = await Caja.renderPage(page, page.getViewport({ scale }));
@@ -1320,7 +1509,7 @@
         return lettersOf(inBox) > 60 && above.length > 3 && above.some(({ baseline, size }) => baseline > box.y0 - size * 4);
       });
     };
-    const frames = !onlyText && !found.isProse && isComplex(recognized.flatMap(({ words }) => words), found, tables, scale, splitsTable()) && await framePage(canvas, withoutPictures(found.clear), scale);
+    const frames = !onlyText && !found.isProse && (isOutlined || isComplex(recognized.flatMap(({ words }) => words), found, tables, scale, splitsTable())) && await framePage(canvas, withoutPictures(found.clear), scale, isOutlined);
     if (!frames && !onlyText) for (const box of found.drawings) eraseText(canvas, box.erase);
     const elements = await buildElements({
       segments, tables, canvas, scale, width, isScan: true, isProse: found.isProse, isCopy: found.isCopy, asSheet,
@@ -1350,13 +1539,17 @@
     const directions = await readDirections(page);
     const origin = recognize ? await looksScanned(page, directions) : 'text';
     if (origin !== 'text') {
-      const recognized = await recognizePage(page, { onProgress, onlyText, asSheet });
-      if (recognized && (origin === 'scan' || readsBetter(recognized, directions))) return recognized;
+      const recognized = await recognizePage(page, { onProgress, onlyText, asSheet, isOutlined: origin === 'outline' });
+      if (recognized && (origin !== 'mixed' || readsBetter(recognized, directions))) return recognized;
     }
-    return onlyText ? readTextPage(page, directions, asSheet) : analyzeTextPage(page, directions);
+    if (onlyText || asSheet) return readTextPage(page, directions, asSheet);
+    const flow = await analyzeTextPage(page, directions);
+    const frames = directions.segments.length && await designPage(page, directions);
+    return frames ? { width: flow.width, height: flow.height, scanned: false, isFramed: true, elements: frames, readable: flow.elements } : flow;
   }
 
   /**
+   * 'outline': sin texto ni foto de la hoja: un diseño con las letras convertidas en dibujos.
    * 'scan': sin texto, o con apenas un sello («Escaneado con…») sobre una imagen grande.
    * 'mixed': las imágenes llenan la hoja, pero trae texto. Puede ser un fondo, o un escaneo
    * al que otro programa le puso letras, a veces mal leídas o solo en algunos renglones.
@@ -1364,11 +1557,15 @@
   async function looksScanned(page, { segments, others }) {
     const own = [...segments, ...others].map(textOf).join(' ');
     const letters = own.length;
-    if (!letters) return 'scan';
     const viewport = page.getViewport({ scale: 1 });
     const { images } = await readGraphics(page, viewport);
     const covered = coverage(images, viewport);
-    if (covered >= 0.5) return letters > 100 ? 'mixed' : 'scan';
+    if (!letters || (covered >= 0.5 && letters <= 100)) {
+      // Una hoja escaneada es una foto y nada más; un diseño lleva muchos dibujos encima del fondo.
+      const { fnArray } = await page.getOperatorList();
+      return fnArray.filter((fn) => fn === pdfjsLib.OPS.constructPath).length >= 15 ? 'outline' : 'scan';
+    }
+    if (covered >= 0.5) return 'mixed';
     // Una hoja con mucho blanco, partida en recortes y con palabras imposibles («Ca5a.tJp»).
     return covered > 0.15 && images.length > 5 && wellFormed(own) < own.replace(/[^\p{L}\p{N}]/gu, '').length * 0.85 ? 'mixed' : 'text';
   }
@@ -1421,6 +1618,91 @@
     return { width, height, scanned: false, elements };
   }
 
+  const COMMON_FONTS = [
+    ...['Arial', 'Calibri', 'Verdana', 'Segoe UI', 'Trebuchet MS', 'Corbel'].map((family) => ({ family, generic: 'sans' })),
+    ...['Times New Roman', 'Georgia', 'Cambria', 'Garamond', 'Bookman Old Style', 'Century'].map((family) => ({ family, generic: 'serif' })),
+  ];
+
+  /** Tinta de cada fila de puntos, como parte del total: dice la forma de la letra aunque no case punto por punto. */
+  function inkByRow({ data, width, height }) {
+    const light = new Uint8Array(width * height);
+    const counts = new Uint32Array(256);
+    for (let i = 0; i < light.length; i += 1) {
+      light[i] = data[i * 4] * 0.3 + data[i * 4 + 1] * 0.59 + data[i * 4 + 2] * 0.11;
+      counts[light[i]] += 1;
+    }
+    const paper = counts.reduce((best, count, value) => (count > counts[best] ? value : best), 0);
+    let most = 1;
+    const rows = new Array(height).fill(0);
+    for (let i = 0; i < light.length; i += 1) {
+      const ink = Math.abs(light[i] - paper);
+      if (ink > most) most = ink;
+      rows[Math.floor(i / width)] += ink;
+    }
+    return rows.map((ink) => ink / most / width);
+  }
+
+  /**
+   * Muchos PDF hechos al imprimir no dicen qué letra llevan. Se escribe el mismo texto con las
+   * letras más usadas, normal y en negrita, y se mira a cuál se parece más el dibujo.
+   */
+  function recognizeFonts(canvas, scale, segments) {
+    const samples = new Map(); // Letra -> sus trozos más largos
+    for (const piece of segments.flatMap(({ pieces }) => pieces)) {
+      if (!piece.font.isNameless || piece.font.generic === 'mono' || piece.text.replace(/[^\p{L}\p{N}]/gu, '').length < 3) continue;
+      if (!samples.has(piece.font)) samples.set(piece.font, []);
+      samples.get(piece.font).push(piece);
+    }
+    if (!samples.size) return;
+    const probe = document.createElement('canvas');
+    const context = probe.getContext('2d', { willReadFrequently: true });
+    const installed = COMMON_FONTS.filter(({ family }) => document.fonts.check(`20px "${family}"`));
+    const results = [];
+    for (const [font, pieces] of samples) {
+      const crops = pieces.sort((a, b) => Math.abs(a.text.length - 20) - Math.abs(b.text.length - 20)).slice(0, 2).map(({ text, x, right, baseline, size }) => {
+        const [left, top] = [Math.max(0, Math.round(x * scale)), Math.max(0, Math.round((baseline - size * 0.8) * scale))];
+        const width = Math.min(canvas.width - left, Math.round((right - x) * scale));
+        const height = Math.min(canvas.height - top, Math.round(size * scale));
+        if (width < 8 || height < 8) return null;
+        const rows = inkByRow(canvas.getContext('2d').getImageData(left, top, width, height));
+        return { text, width, height, size: size * scale, base: baseline * scale - top, rows, total: rows.reduce((sum, value) => sum + value, 0) || 1 };
+      }).filter(Boolean);
+      if (!crops.length) continue;
+
+      const best = { sans: { distance: Infinity }, serif: { distance: Infinity } };
+      const options = installed.flatMap((option) => [false, true].flatMap((bold) => [0.94, 1, 1.06].map((zoom) => ({ ...option, bold, zoom, distance: zoom === 1 ? 0 : 0.06 * crops.length }))));
+      for (const crop of crops) {
+        // Todas las pruebas en un solo lienzo, una debajo de otra: leerlo una vez es mucho más rápido.
+        const step = crop.height * 2;
+        probe.width = crop.width;
+        probe.height = step * options.length;
+        context.fillStyle = '#fff';
+        context.fillRect(0, 0, probe.width, probe.height);
+        context.fillStyle = '#000';
+        options.forEach(({ family, bold, zoom }, i) => {
+          context.font = `${bold ? 'bold ' : ''}${crop.size * zoom}px "${family}"`;
+          context.setTransform(crop.width / context.measureText(crop.text).width, 0, 0, 1, 0, i * step);
+          context.fillText(crop.text, 0, crop.base);
+        });
+        const { data } = context.getImageData(0, 0, probe.width, probe.height);
+        options.forEach((option, i) => {
+          const rows = inkByRow({ data: data.subarray(i * step * crop.width * 4), width: crop.width, height: crop.height });
+          option.distance += rows.reduce((total, value, y) => total + Math.abs(value - crop.rows[y]), 0) / crop.total;
+        });
+      }
+      for (const { zoom, ...option } of options) if (option.distance < best[option.generic].distance) best[option.generic] = option;
+      results.push({ font, best, letters: pieces.reduce((sum, { text }) => sum + text.length, 0) });
+    }
+    probe.width = 0;
+    // Un documento rara vez mezcla letras con remates y sin ellos: en la duda, la de la mayoría.
+    const lead = results.reduce((sum, { best, letters }) => sum + (best.sans.distance <= best.serif.distance ? letters : -letters), 0) >= 0 ? 'sans' : 'serif';
+    for (const { font, best } of results) {
+      const other = best[lead === 'sans' ? 'serif' : 'sans'];
+      const { distance, ...chosen } = best[lead].distance <= other.distance * 1.4 ? best[lead] : other;
+      if (chosen.family) Object.assign(font, chosen);
+    }
+  }
+
   async function analyzeTextPage(page, { rotation, segments: main, others }) {
     const viewport = page.getViewport({ scale: 1, rotation });
     const { width, height } = viewport;
@@ -1443,6 +1725,7 @@
     segments = segments.filter((segment) => !pictures.some((box) => inside(segment, box)));
 
     const ratio = canvas.width / width;
+    recognizeFonts(canvas, ratio, main);
     for (const segment of segments) {
       const colors = Caja.sampleColors(canvas, segment.x * ratio, (segment.baseline - segment.size * 0.8) * ratio,
         (segment.right - segment.x) * ratio, segment.size * ratio);

@@ -70,8 +70,38 @@
     freeCanvases(...old);
   }
 
+  /** El mismo pincel, pero sin las letras horizontales: lo demás se dibuja igual. */
+  function skipText(context) {
+    for (const name of ['fillText', 'strokeText']) {
+      const draw = context[name].bind(context);
+      context[name] = (...args) => {
+        const { a, b } = context.getTransform();
+        if (a <= 0 || Math.abs(b) > a * 0.1) draw(...args);
+      };
+    }
+  }
+
+  /** Las zonas transparentes se dibujan en lienzos aparte que pide pdf.js: esos tampoco llevan letras. */
+  function renderWithoutText(page, context, viewport) {
+    skipText(context);
+    const transport = page._transport;
+    const factory = transport.canvasFactory;
+    const create = (width, height) => {
+      const made = factory.create(width, height);
+      skipText(made.context);
+      return made;
+    };
+    // pdf.js la toma al empezar: enseguida se devuelve la suya para los demás dibujos.
+    transport.canvasFactory = { create, reset: (...args) => factory.reset(...args), destroy: (...args) => factory.destroy(...args) };
+    try {
+      return page.render({ canvasContext: context, viewport, intent: 'print' }).promise;
+    } finally {
+      transport.canvasFactory = factory;
+    }
+  }
+
   /** Dibuja la página en un canvas nuevo. Quien llama lo libera con `freeCanvases`. */
-  async function renderPage(page, viewport) {
+  async function renderPage(page, viewport, { hideText = false } = {}) {
     const longest = Math.max(viewport.width, viewport.height);
     if (longest > MAX_CANVAS_SIDE) {
       viewport = viewport.clone({ scale: viewport.scale * MAX_CANVAS_SIDE / longest });
@@ -82,7 +112,8 @@
     const context = canvas.getContext('2d', { willReadFrequently: true });
     // Con «display» pdf.js se detiene si la pestaña pasa a segundo plano; con «print», no.
     try {
-      await page.render({ canvasContext: context, viewport, intent: 'print' }).promise;
+      if (hideText) await renderWithoutText(page, context, viewport);
+      else await page.render({ canvasContext: context, viewport, intent: 'print' }).promise;
     } catch (error) {
       freeCanvases(canvas);
       throw error;

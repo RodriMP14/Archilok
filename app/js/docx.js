@@ -31,9 +31,22 @@
 
   let marksDoubts = true; // Resaltar lo que se leyó con dudas en un escaneo
 
+  const OFFICE_FONTS = /^(arial|calibri|cambria|times new roman|courier new|georgia|verdana|tahoma|trebuchet ms|segoe ui|bookman old style|century schoolbook|garamond)\b/i;
+  const knownFonts = new Map();
+
+  /** La letra del documento si Word la va a tener; si no, una parecida: Word pondría cualquiera. */
+  function familyOf({ family, generic }) {
+    if (!knownFonts.has(family)) {
+      const widthIn = (names) => { ruler.font = `100px ${names}`; return ruler.measureText('El veloz murciélago hindú 0123').width; };
+      const name = `"${family.replace(/["\\]/g, '')}"`;
+      knownFonts.set(family, OFFICE_FONTS.test(family) || ['serif', 'monospace'].some((other) => widthIn(`${name}, ${other}`) !== widthIn(other)));
+    }
+    return knownFonts.get(family) ? family : { mono: 'Courier New', serif: 'Times New Roman' }[generic] || 'Arial';
+  }
+
   function runXml({ text: original, font, size, color, stretch, isTab }) {
     const text = original.replace(PRIVATE_BULLETS, '•');
-    const family = SYMBOL_FONT.test(font.family) ? 'Arial' : escapeXml(font.family);
+    const family = SYMBOL_FONT.test(font.family) ? 'Arial' : escapeXml(familyOf(font));
     const halfPoints = Math.max(2, Math.round(size * 2));
     return '<w:r><w:rPr>'
       + `<w:rFonts w:ascii="${family}" w:hAnsi="${family}" w:cs="${family}"/>`
@@ -54,7 +67,7 @@
   function frameXml({ x, right, baseline, size, runs }) {
     const lineHeight = size * 1.2;
     const natural = runs.reduce((sum, { text, font }) => {
-      ruler.font = `${font.bold ? 'bold ' : ''}100px "${font.family}"`;
+      ruler.font = `${font.italic ? 'italic ' : ''}${font.bold ? 'bold ' : ''}100px "${familyOf(font)}"`;
       return sum + ruler.measureText(text).width / 100 * size;
     }, 0);
     const stretch = Math.max(50, Math.min(200, Math.round((right - x) / natural * 100)));
